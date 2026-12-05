@@ -38,14 +38,35 @@ func NewGenericClaims(subject string) *GenericClaims {
 
 // DecodeGeneric takes a JWT string and decodes it into a ClaimsData and map
 func DecodeGeneric(token string) (*GenericClaims, error) {
-	env, err := parseEnvelope(token, true)
+	return DecodeGenericWithResolver(token, nil)
+}
+
+// DecodeGenericWithKey decodes and verifies a JWT as GenericClaims using the
+// explicitly supplied issuer public key.
+func DecodeGenericWithKey(token, issuerPublicKey string, opts ...VerifyOption) (*GenericClaims, error) {
+	ut, err := ParseGenericUnverified(token)
 	if err != nil {
 		return nil, err
 	}
-	if err := env.verifyWithKey("", nil); err != nil {
+	claims, err := ut.VerifyWithKey(issuerPublicKey, opts...)
+	if err != nil {
 		return nil, err
 	}
-	return env.claim.(*GenericClaims), nil
+	return claims.(*GenericClaims), nil
+}
+
+// DecodeGenericWithResolver decodes and verifies a JWT as GenericClaims by
+// resolving the issuer public key through resolve.
+func DecodeGenericWithResolver(token string, resolve KeyResolver, opts ...VerifyOption) (*GenericClaims, error) {
+	ut, err := ParseGenericUnverified(token)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := ut.Verify(resolve, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return claims.(*GenericClaims), nil
 }
 
 // Claims returns the standard part of the generic claim

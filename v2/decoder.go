@@ -130,6 +130,8 @@ type parsedEnvelope struct {
 	headerAlg    nkeys.Alg
 	version      int
 	isV1         bool
+	asGeneric    bool
+	payloadBytes []byte
 	signingInput string
 	sig          []byte
 	claim        Claims
@@ -276,21 +278,208 @@ func parseEnvelope(token string, asGeneric bool) (*parsedEnvelope, error) {
 		signingInput = chunks[1]
 	}
 
-	return &parsedEnvelope{
+	env := &parsedEnvelope{
 		header:       header,
 		headerAlg:    headerAlg,
 		version:      ver,
 		isV1:         isV1,
+		asGeneric:    asGeneric,
+		payloadBytes: data,
 		signingInput: signingInput,
 		sig:          sig,
 		claim:        claim,
-	}, nil
+	}
+	if err := env.checkHeaderAndIssuer(); err != nil {
+		return nil, err
+	}
+	return env, nil
 }
 
-func (e *parsedEnvelope) verifyWithKey(issuerPubKey string, cfg *verifyConfig) error {
-	if err := cfg.checkAlgorithm(e.header.Algorithm); err != nil {
-		return err
+func (e *parsedEnvelope) freshClaim() (Claims, error) {
+	if e.asGeneric {
+		gc := struct {
+			GenericClaims
+			GenericFields
+		}{}
+		if err := json.Unmarshal(e.payloadBytes, &gc); err != nil {
+			return nil, err
+		}
+		if e.isV1 {
+			if gc.GenericClaims.Data == nil {
+				gc.GenericClaims.Data = make(map[string]interface{})
+			}
+			if tp := gc.GenericFields.Type; tp != "" {
+				gc.GenericClaims.Data["type"] = string(tp)
+			}
+			if tp := gc.GenericFields.Tags; len(tp) != 0 {
+				gc.GenericClaims.Data["tags"] = tp
+			}
+		}
+		return &gc.GenericClaims, nil
 	}
+	_, claim, err := loadClaims(e.payloadBytes)
+	return claim, err
+}
+
+// KeyResolver resolves a canonical issuer ID to its full encoded NKey public key.
+// Returning ok=false indicates the issuer is unknown.
+type KeyResolver func(issuerID string) (publicKey string, ok bool)
+
+// UnverifiedToken is a parsed JWT whose signature has not yet been verified.
+// It exposes read-only routing metadata so callers can look up the parent
+// issuer key and then call Verify or VerifyWithKey without parsing the token
+// a second time.
+type UnverifiedToken struct {
+	env *parsedEnvelope
+}
+
+// ParseUnverified parses a JWT without verifying its signature. It enforces
+// MaxTokenSize, header validity, algorithm allowlist, strict encoding for PQ
+// tokens, issuer algorithm matching, and issuer role prefixes.
+func ParseUnverified(token string) (*UnverifiedToken, error) {
+	env, err := parseEnvelope(token, false)
+	if err != nil {
+		return nil, err
+	}
+	return &UnverifiedToken{env: env}, nil
+}
+
+// ParseGenericUnverified parses a JWT into GenericClaims without verifying its
+// signature, enforcing the same envelope bounds and header checks as ParseUnverified.
+func ParseGenericUnverified(token string) (*UnverifiedToken, error) {
+	env, err := parseEnvelope(token, true)
+	if err != nil {
+		return nil, err
+	}
+	return &UnverifiedToken{env: env}, nil
+}
+
+// Type returns the claim type reported by the unverified token.
+func (t *UnverifiedToken) Type() ClaimType {
+	if t == nil || t.env == nil {
+		return ""
+	}
+	return t.env.claim.ClaimType()
+}
+
+// Algorithm returns the JOSE "alg" header value from the token.
+func (t *UnverifiedToken) Algorithm() string {
+	if t == nil || t.env == nil {
+		return ""
+	}
+	return t.env.header.Algorithm
+}
+
+// Issuer returns the canonical issuer ID ("iss") from the unverified payload.
+func (t *UnverifiedToken) Issuer() string {
+	if t == nil || t.env == nil {
+		return ""
+	}
+	return t.env.claim.Claims().Issuer
+}
+
+// IssuerAccount returns the "issuer_account" field when present on User,
+// Activation, or AuthorizationResponse claims, or "" otherwise.
+func (t *UnverifiedToken) IssuerAccount() string {
+	if t == nil || t.env == nil {
+		return ""
+	}
+	switch c := t.env.claim.(type) {
+	case *UserClaims:
+		return c.IssuerAccount
+	case *ActivationClaims:
+		return c.IssuerAccount
+	case *AuthorizationResponseClaims:
+		return c.IssuerAccount
+	default:
+		return ""
+	}
+}
+
+// Subject returns the "sub" field from the unverified payload.
+func (t *UnverifiedToken) Subject() string {
+	if t == nil || t.env == nil {
+		return ""
+	}
+	return t.env.claim.Claims().Subject
+}
+
+// UnverifiedClaims returns an independent copy of the parsed Claims without
+// verifying the signature. Callers must not trust these claims for
+// authorization decisions; mutating the returned value cannot affect
+// subsequent Verify / VerifyWithKey calls on t.
+func (t *UnverifiedToken) UnverifiedClaims() Claims {
+	if t == nil || t.env == nil {
+		return nil
+	}
+	c, err := t.env.freshClaim()
+	if err != nil {
+		return nil
+	}
+	return c
+}
+
+// VerifyWithKey verifies the token signature using the explicitly supplied
+// full NKey public key (for both Ed25519 and ML-DSA tokens) and returns an
+// independent copy of the verified Claims.
+func (t *UnverifiedToken) VerifyWithKey(issuerPublicKey string, opts ...VerifyOption) (Claims, error) {
+	if t == nil || t.env == nil {
+		return nil, errors.New("jwt: nil token")
+	}
+	cfg, err := applyVerifyOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.checkAlgorithm(t.env.header.Algorithm); err != nil {
+		return nil, err
+	}
+	if issuerPublicKey == "" {
+		return nil, ErrIssuerKeyRequired
+	}
+	if err := t.env.verifyWithKey(issuerPublicKey, cfg); err != nil {
+		return nil, err
+	}
+	return t.env.freshClaim()
+}
+
+// Verify verifies the token signature using resolve to look up the issuer's
+// full public key and returns an independent copy of the verified Claims.
+// If resolve is nil, only self-verifying tokens succeed; otherwise resolve must
+// return a key for the token's issuer. Note that ResolveKey verifies signature
+// material only: callers must still enforce DidSign, scope, and Validate checks.
+func (t *UnverifiedToken) Verify(resolve KeyResolver, opts ...VerifyOption) (Claims, error) {
+	if t == nil || t.env == nil {
+		return nil, errors.New("jwt: nil token")
+	}
+	cfg, err := applyVerifyOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.checkAlgorithm(t.env.header.Algorithm); err != nil {
+		return nil, err
+	}
+	issuerPubKey := ""
+	if resolve != nil {
+		pub, ok := resolve(t.env.claim.Claims().Issuer)
+		if !ok || pub == "" {
+			return nil, fmt.Errorf("%w: %w", ErrUnknownIssuer, ErrIssuerKeyRequired)
+		}
+		issuerPubKey = pub
+	}
+	if err := t.env.verifyWithKey(issuerPubKey, cfg); err != nil {
+		return nil, err
+	}
+	return t.env.freshClaim()
+}
+
+func (e *parsedEnvelope) selfVerifyKey() string {
+	if e.headerAlg == nkeys.AlgEd25519 {
+		return e.claim.Claims().Issuer
+	}
+	return ""
+}
+
+func (e *parsedEnvelope) checkHeaderAndIssuer() error {
 	issuer := e.claim.Claims().Issuer
 	if nkeys.Algorithm(issuer) != e.headerAlg {
 		return fmt.Errorf("%w: header %q does not match issuer algorithm", ErrAlgorithmMismatch, e.header.Algorithm)
@@ -299,9 +488,21 @@ func (e *parsedEnvelope) verifyWithKey(issuerPubKey string, cfg *verifyConfig) e
 	if !isValidIDForPrefixes(issuer, prefixes) {
 		return fmt.Errorf("unable to validate expected prefixes - %v", prefixes)
 	}
+	if isPostQuantumAlgorithm(e.header.Algorithm) {
+		if expLen, ok := expectedSigLenForAlgorithm(e.header.Algorithm); ok && len(e.sig) != expLen {
+			return errors.New("claim failed V2 signature verification")
+		}
+	}
+	return nil
+}
 
-	if e.headerAlg == nkeys.AlgEd25519 && issuerPubKey == "" {
-		issuerPubKey = issuer
+func (e *parsedEnvelope) verifyWithKey(issuerPubKey string, cfg *verifyConfig) error {
+	if err := cfg.checkAlgorithm(e.header.Algorithm); err != nil {
+		return err
+	}
+	issuer := e.claim.Claims().Issuer
+	if issuerPubKey == "" {
+		issuerPubKey = e.selfVerifyKey()
 	}
 	if issuerPubKey == "" {
 		return ErrIssuerKeyRequired
@@ -336,14 +537,38 @@ func (e *parsedEnvelope) verifyWithKey(issuerPubKey string, cfg *verifyConfig) e
 // doesn't match the expected algorithm, or the claim is
 // not valid or verification fails an error is returned.
 func Decode(token string) (Claims, error) {
-	env, err := parseEnvelope(token, false)
+	return DecodeWithOptions(token)
+}
+
+// DecodeWithOptions decodes and verifies a self-verifying JWT while enforcing
+// the supplied VerifyOption policies (such as WithAllowedAlgorithms).
+func DecodeWithOptions(token string, opts ...VerifyOption) (Claims, error) {
+	ut, err := ParseUnverified(token)
 	if err != nil {
 		return nil, err
 	}
-	if err := env.verifyWithKey("", nil); err != nil {
+	return ut.Verify(nil, opts...)
+}
+
+// DecodeWithKey decodes and verifies a JWT using the explicitly provided full
+// NKey public key for the issuer.
+func DecodeWithKey(token, issuerPublicKey string, opts ...VerifyOption) (Claims, error) {
+	ut, err := ParseUnverified(token)
+	if err != nil {
 		return nil, err
 	}
-	return env.claim, nil
+	return ut.VerifyWithKey(issuerPublicKey, opts...)
+}
+
+// DecodeWithResolver decodes and verifies a JWT by resolving the issuer's full
+// public key through resolve. If resolve is nil, DecodeWithResolver behaves
+// like DecodeWithOptions.
+func DecodeWithResolver(token string, resolve KeyResolver, opts ...VerifyOption) (Claims, error) {
+	ut, err := ParseUnverified(token)
+	if err != nil {
+		return nil, err
+	}
+	return ut.Verify(resolve, opts...)
 }
 
 func loadClaims(data []byte) (int, Claims, error) {

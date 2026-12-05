@@ -430,6 +430,38 @@ func (a *AccountClaims) GetTags() TagList {
 	return a.Account.Tags
 }
 
+// SubjectPublicKey returns the full encoded NKey public key for the account's
+// subject when available (Subject itself for classical Ed25519 keys).
+func (a *AccountClaims) SubjectPublicKey() string {
+	if nkeys.IsValidPublicKey(a.Subject) {
+		return a.Subject
+	}
+	return ""
+}
+
+// ResolveKey resolves a canonical account issuer ID to its full encoded NKey
+// public key from the account subject or SigningKeys. It implements KeyResolver.
+func (a *AccountClaims) ResolveKey(issuerID string) (string, bool) {
+	if a == nil || issuerID == "" {
+		return "", false
+	}
+	if issuerID == a.Subject {
+		if pub := a.SubjectPublicKey(); pub != "" {
+			return pub, true
+		}
+		return "", false
+	}
+	if _, ok := a.SigningKeys[issuerID]; ok {
+		return issuerID, true
+	}
+	for sk := range a.SigningKeys {
+		if nkeys.MatchPublicKeyToID(sk, issuerID) == nil {
+			return sk, true
+		}
+	}
+	return "", false
+}
+
 // DidSign checks the claims against the account's public key and its signing keys
 func (a *AccountClaims) DidSign(c Claims) bool {
 	if c != nil {

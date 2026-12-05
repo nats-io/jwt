@@ -174,6 +174,35 @@ func NewOperatorClaims(subject string) *OperatorClaims {
 	return c
 }
 
+// SubjectPublicKey returns the full encoded NKey public key for the operator's
+// subject when available (Subject itself for classical Ed25519 keys).
+func (oc *OperatorClaims) SubjectPublicKey() string {
+	if nkeys.IsValidPublicKey(oc.Subject) {
+		return oc.Subject
+	}
+	return ""
+}
+
+// ResolveKey resolves a canonical operator issuer ID to its full encoded NKey
+// public key from the operator subject or SigningKeys. It implements KeyResolver.
+func (oc *OperatorClaims) ResolveKey(issuerID string) (string, bool) {
+	if oc == nil || issuerID == "" {
+		return "", false
+	}
+	if issuerID == oc.Subject {
+		if pub := oc.SubjectPublicKey(); pub != "" {
+			return pub, true
+		}
+		return "", false
+	}
+	for _, sk := range oc.SigningKeys {
+		if sk == issuerID || nkeys.MatchPublicKeyToID(sk, issuerID) == nil {
+			return sk, true
+		}
+	}
+	return "", false
+}
+
 // DidSign checks the claims against the operator's public key and its signing keys
 func (oc *OperatorClaims) DidSign(op Claims) bool {
 	if op == nil {

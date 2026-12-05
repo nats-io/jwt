@@ -117,6 +117,15 @@ func DecodeUserClaims(token string) (*UserClaims, error) {
 	return ac, nil
 }
 
+// SubjectPublicKey returns the full encoded NKey public key for the user's
+// subject when available (Subject itself for classical Ed25519 keys).
+func (u *UserClaims) SubjectPublicKey() string {
+	if nkeys.IsValidPublicKey(u.Subject) {
+		return u.Subject
+	}
+	return ""
+}
+
 func (u *UserClaims) ClaimType() ClaimType {
 	return u.Type
 }

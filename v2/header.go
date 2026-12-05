@@ -49,6 +49,9 @@ var (
 	// ErrIssuerKeyRequired is returned by Decode* when a post-quantum JWT cannot
 	// be self-verified and requires its parent issuer's public key.
 	ErrIssuerKeyRequired = errors.New("jwt: issuer public key required")
+	// ErrUnknownIssuer is returned when a supplied KeyResolver reports that the
+	// token's issuer ID is unknown. It wraps alongside ErrIssuerKeyRequired.
+	ErrUnknownIssuer = errors.New("jwt: unknown issuer")
 	// ErrAlgorithmMismatch is returned when the JOSE header algorithm, issuer ID
 	// algorithm, and verifying key algorithm do not match.
 	ErrAlgorithmMismatch = errors.New("jwt: token algorithm does not match key")
