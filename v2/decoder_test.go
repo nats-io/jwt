@@ -649,11 +649,38 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 		}
 	}
 
+	// AuthorizationRequest / AuthorizationResponse require nats.version == 2.
+	srvKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	srvID, _ := srvKP.ID()
+	srvPub, _ := srvKP.PublicKey()
+	reqV3Pay := encodeToString([]byte(fmt.Sprintf(`{"iss":%q,"sub":%q,"nats":{"server_id":{"id":%q,"public_key":%q},"type":"authorization_request","version":3}}`, srvID, edPub, srvID, srvPub)))
+	reqV3Sig, err := srvKP.Sign([]byte(pqHdr + "." + reqV3Pay))
+	AssertNoError(err, t)
+	if _, err := DecodeAuthorizationRequestClaims(pqHdr + "." + reqV3Pay + "." + encodeToString(reqV3Sig)); err == nil {
+		t.Fatal("expected DecodeAuthorizationRequestClaims to reject version != 2")
+	}
+	respV1Pay := encodeToString([]byte(fmt.Sprintf(`{"iss":%q,"sub":%q,"nats":{"type":"authorization_response","version":1}}`, edPub, edPub)))
+	respV1Sig, err := edKP.Sign([]byte(edHdrV2 + "." + respV1Pay))
+	AssertNoError(err, t)
+	if _, err := DecodeAuthorizationResponseClaims(edHdrV2 + "." + respV1Pay + "." + encodeToString(respV1Sig)); err == nil {
+		t.Fatal("expected DecodeAuthorizationResponseClaims to reject version != 2")
+	}
+
+	// AuthorizationRequestClaims.Validate checks PQ Issuer binding to Server.ID and Server.PublicKey.
+	reqBad := NewAuthorizationRequestClaims(edPub)
+	reqBad.Issuer = srvID
+	reqBad.Server.ID = srvID
+	reqBad.Server.PublicKey = ""
+	vr := CreateValidationResults()
+	reqBad.Validate(vr)
+	AssertTrue(vr.IsBlocking(false), t)
+
 	// ActivationClaims.Validate rejects invalid Subject (non-ID or full PQ public key).
 	actBad := NewActivationClaims("not-an-account")
 	actBad.ImportSubject = "foo"
 	actBad.ImportType = Stream
-	vr := CreateValidationResults()
+	vr = CreateValidationResults()
 	actBad.Validate(vr)
 	AssertTrue(vr.IsBlocking(false), t)
 }

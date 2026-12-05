@@ -528,6 +528,10 @@ func (e *parsedEnvelope) selfVerifyKey() string {
 		if c.IsSelfSigned() && c.PublicKey != "" {
 			return c.PublicKey
 		}
+	case *AuthorizationRequestClaims:
+		if c.Server.PublicKey != "" {
+			return c.Server.PublicKey
+		}
 	}
 	return ""
 }
@@ -589,6 +593,20 @@ func (e *parsedEnvelope) checkClaimBindings() error {
 	case *UserClaims:
 		if err := checkSubjectBinding(c.Subject, c.PublicKey, nkeys.PrefixByteUser); err != nil {
 			return err
+		}
+	case *AuthorizationRequestClaims:
+		if issuerIsPQ {
+			if c.Server.PublicKey == "" {
+				return errors.New("post-quantum authorization request requires server_id.public_key")
+			}
+			if c.Server.ID != c.Issuer {
+				return errors.New("post-quantum authorization request requires server_id.id to match issuer")
+			}
+			if err := nkeys.MatchPublicKeyToID(c.Server.PublicKey, c.Issuer); err != nil {
+				return fmt.Errorf("server_id.public_key does not match issuer ID: %w", err)
+			}
+		} else if c.Server.PublicKey != "" && c.Server.PublicKey != c.Issuer {
+			return errors.New("server_id.public_key does not match classical server issuer")
 		}
 	}
 	return nil

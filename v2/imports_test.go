@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nkeys"
 )
 
 func TestImportValidation(t *testing.T) {
@@ -632,5 +634,65 @@ func TestImportAllowTrace(t *testing.T) {
 	i.Validate("", vr)
 	if !vr.IsEmpty() {
 		t.Fatalf("validation should have been ok, got %+v", vr.Issues)
+	}
+}
+
+func TestPQImportOfflineValidation(t *testing.T) {
+	expKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	expID, _ := expKP.ID()
+
+	impKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	impID, _ := impKP.ID()
+	impPub, _ := impKP.PublicKey()
+
+	act := NewActivationClaims(impPub)
+	AssertEquals(impID, act.Subject, t)
+	act.ImportSubject = "foo.>"
+	act.ImportType = Stream
+	tok, err := act.Encode(expKP)
+	AssertNoError(err, t)
+
+	i := &Import{
+		Name:    "pq-stream",
+		Subject: "foo.bar",
+		Account: expID,
+		Type:    Stream,
+		Token:   tok,
+	}
+	vr := CreateValidationResults()
+	i.Validate(impID, vr)
+	if !vr.IsEmpty() {
+		t.Fatalf("expected PQ import offline validation to pass, got: %+v", vr.Issues)
+	}
+
+	// Wrong subject in PQ activation must still fail offline validation.
+	i.Subject = "other.bar"
+	vr = CreateValidationResults()
+	i.Validate(impID, vr)
+	if !vr.IsBlocking(false) {
+		t.Fatal("expected subject mismatch in PQ activation to fail validation")
+	}
+
+	// Tampered classical Ed25519 activation must still fail signature verification.
+	edExp := createAccountNKey(t)
+	edImp := createAccountNKey(t)
+	edAct := NewActivationClaims(publicKey(edImp, t))
+	edAct.ImportSubject = "foo.>"
+	edAct.ImportType = Stream
+	edTok, err := edAct.Encode(edExp)
+	AssertNoError(err, t)
+	iEd := &Import{
+		Name:    "ed-stream",
+		Subject: "foo.bar",
+		Account: publicKey(edExp, t),
+		Type:    Stream,
+		Token:   edTok + "A",
+	}
+	vr = CreateValidationResults()
+	iEd.Validate(publicKey(edImp, t), vr)
+	if !vr.IsBlocking(false) {
+		t.Fatal("expected tampered Ed25519 activation token to fail validation")
 	}
 }

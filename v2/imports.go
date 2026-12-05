@@ -15,6 +15,8 @@
 
 package jwt
 
+import "errors"
+
 // Import describes a mapping from another account into this one
 type Import struct {
 	Name string `json:"name,omitempty"`
@@ -96,7 +98,19 @@ func (i *Import) Validate(actPubKey string, vr *ValidationResults) {
 		var err error
 		act, err = DecodeActivationClaims(i.Token)
 		if err != nil {
-			vr.AddError("import %q contains an invalid activation token", i.Subject)
+			if errors.Is(err, ErrIssuerKeyRequired) {
+				if ut, perr := ParseUnverified(i.Token); perr == nil {
+					if a, ok := ut.UnverifiedClaims().(*ActivationClaims); ok {
+						act = a
+					} else {
+						vr.AddError("import %q contains an invalid activation token", i.Subject)
+					}
+				} else {
+					vr.AddError("import %q contains an invalid activation token", i.Subject)
+				}
+			} else {
+				vr.AddError("import %q contains an invalid activation token", i.Subject)
+			}
 		}
 	}
 

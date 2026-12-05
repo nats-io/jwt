@@ -16,6 +16,7 @@
 package jwt
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/nats-io/nkeys"
@@ -191,4 +192,89 @@ func TestNewAuthorizationRequestSignerFn(t *testing.T) {
 	if !vr.IsEmpty() {
 		t.Fatalf("claims validation should not have failed, got %+v", vr.Issues)
 	}
+}
+
+func TestPQAuthorizationRequestAndResponse(t *testing.T) {
+	// PQ Server signing an AuthorizationRequest with X-Wing XKey and both Ed25519 and PQ UserNkey.
+	srvKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	srvID, _ := srvKP.ID()
+	srvPub, _ := srvKP.PublicKey()
+
+	xkp, err := nkeys.CreateCurveKeys()
+	AssertNoError(err, t)
+	xpub, _ := xkp.PublicKey()
+
+	uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	uPub, _ := uKP.PublicKey()
+	uID, _ := uKP.ID()
+
+	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	accPub, _ := accKP.PublicKey()
+	accID, _ := accKP.ID()
+
+	// Auth request with PQ server auto-populates Server.ID & Server.PublicKey and self-verifies!
+	req := NewAuthorizationRequestClaims(accPub)
+	AssertEquals(accID, req.Subject, t)
+	req.Server.Name = "NATS-PQ-1"
+	req.Server.XKey = xpub
+	req.UserNkey = uPub
+
+	reqTok, err := req.Encode(srvKP)
+	AssertNoError(err, t)
+	AssertEquals(srvID, req.Server.ID, t)
+	AssertEquals(srvPub, req.Server.PublicKey, t)
+
+	reqDec, err := DecodeAuthorizationRequestClaims(reqTok)
+	AssertNoError(err, t)
+	AssertEquals(srvID, reqDec.Issuer, t)
+	AssertEquals(srvID, reqDec.Server.ID, t)
+	AssertEquals(srvPub, reqDec.Server.PublicKey, t)
+	AssertEquals(uPub, reqDec.UserNkey, t)
+
+	vr := CreateValidationResults()
+	reqDec.Validate(vr)
+	AssertTrue(vr.IsEmpty(), t)
+
+	// One-time classical Ed25519 UserNkey in PQ server request also validates.
+	edUKP := createUserNKey(t)
+	req.UserNkey = publicKey(edUKP, t)
+	vr = CreateValidationResults()
+	req.Validate(vr)
+	AssertTrue(vr.IsEmpty(), t)
+
+	// Mismatched Server.ID on PQ Encode must fail.
+	otherSrv, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	otherSrvID, _ := otherSrv.ID()
+	badReq := NewAuthorizationRequestClaims(accID)
+	badReq.Server.ID = otherSrvID
+	badReq.UserNkey = uPub
+	if _, err := badReq.Encode(srvKP); err == nil {
+		t.Fatal("expected mismatched server_id.id to fail encode")
+	}
+
+	// PQ AuthorizationResponse: fails closed on Decode, verifies with Account resolver.
+	resp := NewAuthorizationResponseClaims(uPub)
+	AssertEquals(uID, resp.Subject, t)
+	resp.Audience = srvPub // normalized on Encode
+	resp.IssuerAccount = accPub
+	resp.Jwt = "user-jwt"
+
+	respTok, err := resp.Encode(accKP)
+	AssertNoError(err, t)
+	AssertEquals(srvID, resp.Audience, t)
+	AssertEquals(accID, resp.IssuerAccount, t)
+
+	if _, err := DecodeAuthorizationResponseClaims(respTok); !errors.Is(err, ErrIssuerKeyRequired) {
+		t.Fatalf("expected ErrIssuerKeyRequired on PQ auth response Decode, got: %v", err)
+	}
+	ac := NewAccountClaims(accPub)
+	verifiedResp, err := DecodeWithResolver(respTok, ac.ResolveKey)
+	AssertNoError(err, t)
+	respDec := verifiedResp.(*AuthorizationResponseClaims)
+	vr = CreateValidationResults()
+	respDec.Validate(vr)
+	AssertTrue(vr.IsEmpty(), t)
 }
