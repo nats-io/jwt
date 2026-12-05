@@ -329,3 +329,81 @@ func TestJson(t *testing.T) {
 		t.Fatalf("Expected 3 signing keys got: %d", len(myAcc.SigningKeys))
 	}
 }
+
+func TestPQScopedSigningKeys(t *testing.T) {
+	opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	opPub, _ := opKP.PublicKey()
+
+	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	accPub, _ := accKP.PublicKey()
+	accID, _ := accKP.ID()
+
+	skKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	skPub, _ := skKP.PublicKey()
+	skID, _ := skKP.ID()
+
+	ac := NewAccountClaims(accPub)
+	scope := NewUserScope()
+	scope.Key = skPub
+	scope.Role = "workers"
+	scope.Template.Pub.Allow.Add("jobs.>")
+	ac.SigningKeys.AddScopedSigner(scope)
+
+	accTok, err := ac.Encode(opKP)
+	AssertNoError(err, t)
+	accClaims, err := DecodeWithKey(accTok, opPub)
+	AssertNoError(err, t)
+	acDec := accClaims.(*AccountClaims)
+
+	// Contains & GetScope work with both full public key and canonical ID.
+	AssertTrue(acDec.SigningKeys.Contains(skPub), t)
+	AssertTrue(acDec.SigningKeys.Contains(skID), t)
+	gotScope, ok := acDec.SigningKeys.GetScope(skID)
+	AssertTrue(ok, t)
+	AssertTrue(gotScope != nil, t)
+
+	// Scoped PQ user keeps PublicKey while HasEmptyPermissions() remains true!
+	uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	uPub, _ := uKP.PublicKey()
+	uc := NewUserClaims(uPub)
+	uc.SetScoped(true)
+	uc.IssuerAccount = accID
+	AssertEquals(uPub, uc.PublicKey, t)
+	AssertTrue(uc.HasEmptyPermissions(), t)
+
+	uTok, err := uc.Encode(skKP)
+	AssertNoError(err, t)
+	uClaims, err := DecodeWithResolver(uTok, acDec.ResolveKey)
+	AssertNoError(err, t)
+	ucDec := uClaims.(*UserClaims)
+	AssertEquals(uPub, ucDec.PublicKey, t)
+	AssertTrue(ucDec.HasEmptyPermissions(), t)
+	AssertNoError(gotScope.ValidateScopedSigner(ucDec), t)
+
+	// Remove works by canonical ID too.
+	acDec.SigningKeys.Remove(skID)
+	AssertFalse(acDec.SigningKeys.Contains(skID), t)
+	AssertFalse(acDec.SigningKeys.Contains(skPub), t)
+
+	// Duplicate signing key in JSON must fail unmarshal atomically without corrupting receiver.
+	dupJSON := `["` + skPub + `",{"kind":"user_scope","key":"` + skPub + `","role":"dup"}]`
+	sk := SigningKeys{}
+	sk.Add(accPub)
+	if err := json.Unmarshal([]byte(dupJSON), &sk); err == nil {
+		t.Fatal("expected duplicate signing key JSON to fail unmarshal")
+	}
+	AssertTrue(sk.Contains(accPub), t)
+	AssertEquals(1, len(sk), t)
+
+	// Non-string / non-object items in JSON must fail unmarshal.
+	for _, badJSON := range []string{`[123]`, `[true]`, `[null]`, `[[]]`} {
+		var badSK SigningKeys
+		if err := json.Unmarshal([]byte(badJSON), &badSK); err == nil {
+			t.Fatalf("expected SigningKeys.UnmarshalJSON to reject %s", badJSON)
+		}
+	}
+}

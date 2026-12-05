@@ -472,11 +472,126 @@ func (t *UnverifiedToken) Verify(resolve KeyResolver, opts ...VerifyOption) (Cla
 	return t.env.freshClaim()
 }
 
+func normalizeSubjectKey(subject, currentPub string) (string, string) {
+	if derivedID, err := nkeys.IDFromPublicKey(subject); err == nil {
+		if nkeys.Algorithm(subject).IsPostQuantum() {
+			if currentPub == "" || currentPub == subject {
+				return derivedID, subject
+			}
+			// Preserve mismatched PublicKey so Encode/Validate rejects it.
+			return derivedID, currentPub
+		}
+		return derivedID, currentPub
+	}
+	return subject, currentPub
+}
+
+func normalizeIDIfPublicKey(val string, expectedPrefix nkeys.PrefixByte) string {
+	if val == "" {
+		return ""
+	}
+	if id, err := nkeys.IDFromPublicKey(val); err == nil && isValidIDForPrefixes(id, []nkeys.PrefixByte{expectedPrefix}) {
+		return id
+	}
+	return val
+}
+
+func validateSubjectPublicKey(subject, pubKey string, expectedPrefix nkeys.PrefixByte) error {
+	if !isValidIDForPrefixes(subject, []nkeys.PrefixByte{expectedPrefix}) {
+		return fmt.Errorf("subject %q is not a valid %s ID", subject, expectedPrefix.String())
+	}
+	if nkeys.Algorithm(subject).IsPostQuantum() {
+		if pubKey == "" {
+			return errors.New("post-quantum subject requires public_key")
+		}
+		if err := nkeys.MatchPublicKeyToID(pubKey, subject); err != nil {
+			return fmt.Errorf("public_key does not match subject ID: %w", err)
+		}
+		return nil
+	}
+	if pubKey != "" && pubKey != subject {
+		return errors.New("public_key does not match classical subject")
+	}
+	return nil
+}
+
 func (e *parsedEnvelope) selfVerifyKey() string {
 	if e.headerAlg == nkeys.AlgEd25519 {
 		return e.claim.Claims().Issuer
 	}
+	switch c := e.claim.(type) {
+	case *OperatorClaims:
+		if c.IsSelfSigned() && c.PublicKey != "" {
+			return c.PublicKey
+		}
+	case *AccountClaims:
+		if c.IsSelfSigned() && c.PublicKey != "" {
+			return c.PublicKey
+		}
+	}
 	return ""
+}
+
+func (e *parsedEnvelope) checkClaimBindings() error {
+	issuerIsPQ := e.headerAlg.IsPostQuantum()
+
+	checkSubjectBinding := func(sub, pub string, prefix nkeys.PrefixByte) error {
+		subAlg := nkeys.Algorithm(sub)
+		if subAlg.IsPostQuantum() {
+			if !issuerIsPQ {
+				return fmt.Errorf("%w: classical issuer cannot sign post-quantum subject", ErrAlgorithmMismatch)
+			}
+			if err := validateSubjectPublicKey(sub, pub, prefix); err != nil {
+				return err
+			}
+		} else if pub != "" {
+			if pub != sub {
+				return errors.New("public_key does not match classical subject")
+			}
+		}
+		return nil
+	}
+
+	switch c := e.claim.(type) {
+	case *OperatorClaims:
+		if err := checkSubjectBinding(c.Subject, c.PublicKey, nkeys.PrefixByteOperator); err != nil {
+			return err
+		}
+		subIsPQ := nkeys.Algorithm(c.Subject).IsPostQuantum()
+		for _, sk := range c.SigningKeys {
+			if nkeys.Algorithm(sk).IsPostQuantum() {
+				if !subIsPQ {
+					return errors.New("classical operator cannot have post-quantum signing keys")
+				}
+				if !nkeys.IsValidPublicOperatorKey(sk) {
+					return fmt.Errorf("%q is not a valid operator public signing key", sk)
+				}
+			}
+		}
+	case *AccountClaims:
+		if err := checkSubjectBinding(c.Subject, c.PublicKey, nkeys.PrefixByteAccount); err != nil {
+			return err
+		}
+		subIsPQ := nkeys.Algorithm(c.Subject).IsPostQuantum()
+		for k, scope := range c.SigningKeys {
+			if scope != nil && scope.SigningKey() != k {
+				return fmt.Errorf("scoped signing key map entry %q does not match scope key %q", k, scope.SigningKey())
+			}
+			if nkeys.Algorithm(k).IsPostQuantum() {
+				if !subIsPQ {
+					return errors.New("classical account cannot have post-quantum signing keys")
+				}
+				if !nkeys.IsValidPublicAccountKey(k) {
+					return fmt.Errorf("%q is not a valid account public signing key", k)
+				}
+			}
+		}
+	case *UserClaims:
+		if err := checkSubjectBinding(c.Subject, c.PublicKey, nkeys.PrefixByteUser); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *parsedEnvelope) checkHeaderAndIssuer() error {
@@ -493,7 +608,7 @@ func (e *parsedEnvelope) checkHeaderAndIssuer() error {
 			return errors.New("claim failed V2 signature verification")
 		}
 	}
-	return nil
+	return e.checkClaimBindings()
 }
 
 func (e *parsedEnvelope) verifyWithKey(issuerPubKey string, cfg *verifyConfig) error {

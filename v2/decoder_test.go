@@ -610,7 +610,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 		t.Fatalf("expected ErrAlgorithmMismatch for ML-DSA-44 header with Ed25519 issuer, got: %v", err)
 	}
 
-	// External SignFn returning a bad signature must fail at EncodeWithSigner.
+	// External SignFn returning a bad signature must fail at EncodeWithSigner (Ed25519 + all ML-DSA sizes).
 	otherKP := createAccountNKey(t)
 	pubOnlyKP, err := nkeys.FromPublicKey(edPub)
 	AssertNoError(err, t)
@@ -622,6 +622,40 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected EncodeWithSigner to reject signature from wrong key")
 	}
+	for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87} {
+		signerKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+		AssertNoError(err, t)
+		wrongKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+		AssertNoError(err, t)
+		signerPub, _ := signerKP.PublicKey()
+		signerID, _ := signerKP.ID()
+		pubOnlyPQ, err := nkeys.FromPublicKey(signerPub)
+		AssertNoError(err, t)
+
+		ocSignFn := NewOperatorClaims(signerPub)
+		tok, err := ocSignFn.EncodeWithSigner(pubOnlyPQ, func(pub string, data []byte) ([]byte, error) {
+			AssertEquals(signerPub, pub, t)
+			return signerKP.Sign(data)
+		})
+		AssertNoError(err, t)
+		decOp, err := DecodeOperatorClaims(tok)
+		AssertNoError(err, t)
+		AssertEquals(signerID, decOp.Subject, t)
+
+		if _, err := ocSignFn.EncodeWithSigner(pubOnlyPQ, func(pub string, data []byte) ([]byte, error) {
+			return wrongKP.Sign(data)
+		}); err == nil {
+			t.Fatalf("expected EncodeWithSigner to reject wrong %s SignFn signature", alg)
+		}
+	}
+
+	// ActivationClaims.Validate rejects invalid Subject (non-ID or full PQ public key).
+	actBad := NewActivationClaims("not-an-account")
+	actBad.ImportSubject = "foo"
+	actBad.ImportType = Stream
+	vr := CreateValidationResults()
+	actBad.Validate(vr)
+	AssertTrue(vr.IsBlocking(false), t)
 }
 
 func TestParseUnverifiedAndParentResolvedVerify(t *testing.T) {

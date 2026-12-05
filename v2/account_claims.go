@@ -203,8 +203,11 @@ func (a *Account) HasExternalAuthorization() bool {
 }
 
 // EnableExternalAuthorization helper function to setup external authorization.
+// Full user public keys are normalized to canonical user IDs.
 func (a *Account) EnableExternalAuthorization(users ...string) {
-	a.Authorization.AuthUsers.Add(users...)
+	for _, u := range users {
+		a.Authorization.AuthUsers.Add(normalizeIDIfPublicKey(u, nkeys.PrefixByteUser))
+	}
 }
 
 func (ac *ExternalAuthorization) Validate(vr *ValidationResults) {
@@ -214,7 +217,7 @@ func (ac *ExternalAuthorization) Validate(vr *ValidationResults) {
 	// Make sure users are all valid user nkeys.
 	// Make sure allowed accounts are all valid account nkeys.
 	for _, u := range ac.AuthUsers {
-		if !nkeys.IsValidPublicUserKey(u) {
+		if !nkeys.IsValidUserID(u) {
 			vr.AddError("AuthUser %q is not a valid user public key", u)
 		}
 	}
@@ -224,7 +227,7 @@ func (ac *ExternalAuthorization) Validate(vr *ValidationResults) {
 			continue
 		} else if a == AnyAccount {
 			continue
-		} else if !nkeys.IsValidPublicAccountKey(a) {
+		} else if !nkeys.IsValidAccountID(a) {
 			vr.AddError("Account %q is not a valid account public key", a)
 		}
 	}
@@ -249,6 +252,9 @@ func (ct ClusterTraffic) Valid() error {
 
 // Account holds account specific claims data
 type Account struct {
+	// PublicKey holds the full encoded post-quantum public key for Subject.
+	// Omitted for classical Ed25519 accounts where Subject is the public key.
+	PublicKey          string                `json:"public_key,omitempty"`
 	Imports            Imports               `json:"imports,omitempty"`
 	Exports            Exports               `json:"exports,omitempty"`
 	Limits             OperatorLimits        `json:"limits,omitempty"`
@@ -318,13 +324,18 @@ func (a *Account) Validate(acct *AccountClaims, vr *ValidationResults) {
 		// Check for wildcard restrictions
 		if !a.Limits.WildcardExports {
 			for _, ex := range a.Exports {
-				if ex.Subject.HasWildCards() {
+				if ex != nil && ex.Subject.HasWildCards() {
 					vr.AddError("the account contains wildcard exports that are not allowed by the operator")
 				}
 			}
 		}
 	}
 	a.SigningKeys.Validate(vr)
+	for k := range a.Revocations {
+		if k != All && !nkeys.IsValidUserID(k) {
+			vr.AddError("revocation %q is not a valid user ID", k)
+		}
+	}
 	a.Info.Validate(vr)
 
 	if err := a.ClusterTraffic.Valid(); err != nil {
@@ -338,7 +349,9 @@ type AccountClaims struct {
 	Account `json:"nats,omitempty"`
 }
 
-// NewAccountClaims creates a new account JWT
+// NewAccountClaims creates a new account JWT.
+// For post-quantum accounts that will be signed by an operator, pass the full
+// encoded public key (kp.PublicKey()) so PublicKey is populated automatically.
 func NewAccountClaims(subject string) *AccountClaims {
 	if subject == "" {
 		return nil
@@ -355,7 +368,7 @@ func NewAccountClaims(subject string) *AccountClaims {
 		JetStreamLimits{0, 0, 0, 0, 0, 0, 0, false},
 		JetStreamTieredLimits{},
 	}
-	c.Subject = subject
+	c.Subject, c.PublicKey = normalizeSubjectKey(subject, "")
 	c.Mappings = Mapping{}
 	return c
 }
@@ -366,8 +379,39 @@ func (a *AccountClaims) Encode(pair nkeys.KeyPair) (string, error) {
 }
 
 func (a *AccountClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
-	if !nkeys.IsValidPublicAccountKey(a.Subject) {
+	a.Subject, a.PublicKey = normalizeSubjectKey(a.Subject, a.PublicKey)
+	if !nkeys.IsValidAccountID(a.Subject) {
 		return "", errors.New("expected subject to be account public key")
+	}
+	if pair != nil && a.PublicKey == "" && pair.Algorithm().IsPostQuantum() {
+		if id, err := pair.ID(); err == nil && id == a.Subject {
+			if pub, err := pair.PublicKey(); err == nil {
+				a.PublicKey = pub
+			}
+		}
+	}
+	if !nkeys.Algorithm(a.Subject).IsPostQuantum() && a.PublicKey == a.Subject {
+		a.PublicKey = ""
+	}
+	if err := validateSubjectPublicKey(a.Subject, a.PublicKey, nkeys.PrefixByteAccount); err != nil {
+		return "", err
+	}
+	subIsPQ := nkeys.Algorithm(a.Subject).IsPostQuantum()
+	if pair != nil && subIsPQ && !pair.Algorithm().IsPostQuantum() {
+		return "", fmt.Errorf("%w: classical issuer cannot sign post-quantum account", ErrAlgorithmMismatch)
+	}
+	for k, scope := range a.SigningKeys {
+		if scope != nil && scope.SigningKey() != k {
+			return "", fmt.Errorf("scoped signing key map entry %q does not match scope key %q", k, scope.SigningKey())
+		}
+		if nkeys.Algorithm(k).IsPostQuantum() {
+			if !subIsPQ {
+				return "", errors.New("classical account cannot have post-quantum signing keys")
+			}
+			if !nkeys.IsValidPublicAccountKey(k) {
+				return "", fmt.Errorf("%q is not a valid account signing key", k)
+			}
+		}
 	}
 	sort.Sort(a.Exports)
 	sort.Sort(a.Imports)
@@ -402,7 +446,24 @@ func (a *AccountClaims) Validate(vr *ValidationResults) {
 	a.ClaimsData.Validate(vr)
 	a.Account.Validate(a, vr)
 
-	if nkeys.IsValidPublicAccountKey(a.ClaimsData.Issuer) {
+	if a.Subject != "" {
+		if err := validateSubjectPublicKey(a.Subject, a.PublicKey, nkeys.PrefixByteAccount); err != nil {
+			vr.AddError("%s", err.Error())
+		}
+		subIsPQ := nkeys.Algorithm(a.Subject).IsPostQuantum()
+		if subIsPQ && a.Issuer != "" && !nkeys.Algorithm(a.Issuer).IsPostQuantum() {
+			vr.AddError("classical issuer cannot sign post-quantum account")
+		}
+		if !subIsPQ {
+			for sk := range a.SigningKeys {
+				if nkeys.Algorithm(sk).IsPostQuantum() {
+					vr.AddError("classical account cannot have post-quantum signing keys")
+				}
+			}
+		}
+	}
+
+	if nkeys.IsValidAccountID(a.ClaimsData.Issuer) {
 		if !a.Limits.IsEmpty() {
 			vr.AddWarning("self-signed account JWTs shouldn't contain operator limits")
 		}
@@ -431,8 +492,11 @@ func (a *AccountClaims) GetTags() TagList {
 }
 
 // SubjectPublicKey returns the full encoded NKey public key for the account's
-// subject when available (Subject itself for classical Ed25519 keys).
+// subject when available (PublicKey for PQ keys, or Subject for classical Ed25519).
 func (a *AccountClaims) SubjectPublicKey() string {
+	if a.PublicKey != "" {
+		return a.PublicKey
+	}
 	if nkeys.IsValidPublicKey(a.Subject) {
 		return a.Subject
 	}
@@ -441,6 +505,8 @@ func (a *AccountClaims) SubjectPublicKey() string {
 
 // ResolveKey resolves a canonical account issuer ID to its full encoded NKey
 // public key from the account subject or SigningKeys. It implements KeyResolver.
+// ResolveKey provides key lookup for signature verification only; callers must
+// still enforce DidSign, UserScope.ValidateScopedSigner, revocations, and Validate.
 func (a *AccountClaims) ResolveKey(issuerID string) (string, bool) {
 	if a == nil || issuerID == "" {
 		return "", false

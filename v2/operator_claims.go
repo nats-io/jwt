@@ -27,6 +27,9 @@ import (
 
 // Operator specific claims
 type Operator struct {
+	// PublicKey holds the full encoded post-quantum public key for Subject.
+	// Omitted for classical Ed25519 operators where Subject is the public key.
+	PublicKey string `json:"public_key,omitempty"`
 	// Slice of other operator NKeys that can be used to sign on behalf of the main
 	// operator identity.
 	SigningKeys StringList `json:"signing_keys,omitempty"`
@@ -86,7 +89,7 @@ func (o *Operator) Validate(vr *ValidationResults) {
 		}
 	}
 	if o.SystemAccount != "" {
-		if !nkeys.IsValidPublicAccountKey(o.SystemAccount) {
+		if !nkeys.IsValidAccountID(o.SystemAccount) {
 			vr.AddError("%s is not an account public key", o.SystemAccount)
 		}
 	}
@@ -163,28 +166,49 @@ type OperatorClaims struct {
 	Operator `json:"nats,omitempty"`
 }
 
-// NewOperatorClaims creates a new operator claim with the specified subject, which should be an operator public key
+// NewOperatorClaims creates a new operator claim with the specified subject.
+// For post-quantum operators that will not be self-signed, pass the full
+// encoded public key (kp.PublicKey()) so PublicKey is populated automatically.
 func NewOperatorClaims(subject string) *OperatorClaims {
 	if subject == "" {
 		return nil
 	}
 	c := &OperatorClaims{}
-	c.Subject = subject
-	c.Issuer = subject
+	c.Subject, c.PublicKey = normalizeSubjectKey(subject, "")
+	c.Issuer = c.Subject
 	return c
 }
 
 // SubjectPublicKey returns the full encoded NKey public key for the operator's
-// subject when available (Subject itself for classical Ed25519 keys).
+// subject when available (PublicKey for PQ keys, or Subject for classical Ed25519).
 func (oc *OperatorClaims) SubjectPublicKey() string {
+	if oc.PublicKey != "" {
+		return oc.PublicKey
+	}
 	if nkeys.IsValidPublicKey(oc.Subject) {
 		return oc.Subject
 	}
 	return ""
 }
 
+// HasSigningKey reports whether pubOrID matches an entry in SigningKeys,
+// accepting either a full operator public key or a canonical operator ID.
+func (oc *OperatorClaims) HasSigningKey(pubOrID string) bool {
+	if oc == nil || pubOrID == "" {
+		return false
+	}
+	for _, sk := range oc.SigningKeys {
+		if signingKeyMatches(sk, pubOrID) {
+			return true
+		}
+	}
+	return false
+}
+
 // ResolveKey resolves a canonical operator issuer ID to its full encoded NKey
 // public key from the operator subject or SigningKeys. It implements KeyResolver.
+// ResolveKey provides key lookup for signature verification only; callers must
+// still call DidSign (which enforces StrictSigningKeyUsage) and Validate.
 func (oc *OperatorClaims) ResolveKey(issuerID string) (string, bool) {
 	if oc == nil || issuerID == "" {
 		return "", false
@@ -196,7 +220,7 @@ func (oc *OperatorClaims) ResolveKey(issuerID string) (string, bool) {
 		return "", false
 	}
 	for _, sk := range oc.SigningKeys {
-		if sk == issuerID || nkeys.MatchPublicKeyToID(sk, issuerID) == nil {
+		if signingKeyMatches(sk, issuerID) {
 			return sk, true
 		}
 	}
@@ -215,7 +239,7 @@ func (oc *OperatorClaims) DidSign(op Claims) bool {
 		}
 		return op.Claims().Subject == oc.Subject
 	}
-	return oc.SigningKeys.Contains(issuer)
+	return oc.HasSigningKey(issuer)
 }
 
 // Encode the claims into a JWT string
@@ -224,8 +248,39 @@ func (oc *OperatorClaims) Encode(pair nkeys.KeyPair) (string, error) {
 }
 
 func (oc *OperatorClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
-	if !nkeys.IsValidPublicOperatorKey(oc.Subject) {
+	oc.Subject, oc.PublicKey = normalizeSubjectKey(oc.Subject, oc.PublicKey)
+	if !nkeys.IsValidOperatorID(oc.Subject) {
 		return "", errors.New("expected subject to be an operator public key")
+	}
+	if pair != nil && oc.PublicKey == "" && pair.Algorithm().IsPostQuantum() {
+		if id, err := pair.ID(); err == nil && id == oc.Subject {
+			if pub, err := pair.PublicKey(); err == nil {
+				oc.PublicKey = pub
+			}
+		}
+	}
+	if !nkeys.Algorithm(oc.Subject).IsPostQuantum() && oc.PublicKey == oc.Subject {
+		oc.PublicKey = ""
+	}
+	if err := validateSubjectPublicKey(oc.Subject, oc.PublicKey, nkeys.PrefixByteOperator); err != nil {
+		return "", err
+	}
+	subIsPQ := nkeys.Algorithm(oc.Subject).IsPostQuantum()
+	if pair != nil && subIsPQ && !pair.Algorithm().IsPostQuantum() {
+		return "", fmt.Errorf("%w: classical issuer cannot sign post-quantum operator", ErrAlgorithmMismatch)
+	}
+	for _, sk := range oc.SigningKeys {
+		if nkeys.Algorithm(sk).IsPostQuantum() {
+			if !subIsPQ {
+				return "", errors.New("classical operator cannot have post-quantum signing keys")
+			}
+			if !nkeys.IsValidPublicOperatorKey(sk) {
+				return "", fmt.Errorf("%s is not an operator public key", sk)
+			}
+		}
+	}
+	if oc.SystemAccount != "" {
+		oc.SystemAccount = normalizeIDIfPublicKey(oc.SystemAccount, nkeys.PrefixByteAccount)
 	}
 	err := oc.validateAccountServerURL()
 	if err != nil {
@@ -265,6 +320,22 @@ func (oc *OperatorClaims) Payload() interface{} {
 func (oc *OperatorClaims) Validate(vr *ValidationResults) {
 	oc.ClaimsData.Validate(vr)
 	oc.Operator.Validate(vr)
+	if oc.Subject != "" {
+		if err := validateSubjectPublicKey(oc.Subject, oc.PublicKey, nkeys.PrefixByteOperator); err != nil {
+			vr.AddError("%s", err.Error())
+		}
+		subIsPQ := nkeys.Algorithm(oc.Subject).IsPostQuantum()
+		if subIsPQ && oc.Issuer != "" && !nkeys.Algorithm(oc.Issuer).IsPostQuantum() {
+			vr.AddError("classical issuer cannot sign post-quantum operator")
+		}
+		if !subIsPQ {
+			for _, sk := range oc.SigningKeys {
+				if nkeys.Algorithm(sk).IsPostQuantum() {
+					vr.AddError("classical operator cannot have post-quantum signing keys")
+				}
+			}
+		}
+	}
 }
 
 // ExpectedPrefixes defines the nkey types that can sign operator claims, operator
