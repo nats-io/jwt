@@ -532,6 +532,10 @@ func (e *parsedEnvelope) selfVerifyKey() string {
 		if c.Server.PublicKey != "" {
 			return c.Server.PublicKey
 		}
+	case *SuccessionClaims:
+		if c.PublicKey != "" {
+			return c.PublicKey
+		}
 	}
 	return ""
 }
@@ -590,6 +594,17 @@ func (e *parsedEnvelope) checkClaimBindings() error {
 				}
 			}
 		}
+		if len(c.Predecessors) > 0 {
+			if len(c.Predecessors) > MaxPredecessorChain {
+				return fmt.Errorf("predecessor chain length %d exceeds maximum of %d", len(c.Predecessors), MaxPredecessorChain)
+			}
+			if !subIsPQ {
+				return errors.New("classical account cannot have predecessors")
+			}
+			if !issuerIsPQ {
+				return fmt.Errorf("%w: account with predecessors must be signed by a post-quantum key", ErrAlgorithmMismatch)
+			}
+		}
 	case *UserClaims:
 		if err := checkSubjectBinding(c.Subject, c.PublicKey, nkeys.PrefixByteUser); err != nil {
 			return err
@@ -607,6 +622,32 @@ func (e *parsedEnvelope) checkClaimBindings() error {
 			}
 		} else if c.Server.PublicKey != "" && c.Server.PublicKey != c.Issuer {
 			return errors.New("server_id.public_key does not match classical server issuer")
+		}
+	case *SuccessionClaims:
+		if e.isV1 || e.version < libVersion {
+			return errors.New("succession claims require v2 JWT format")
+		}
+		if !nkeys.IsValidAccountID(c.Subject) || !nkeys.Algorithm(c.Subject).IsPostQuantum() {
+			return errors.New("succession successor subject must be a post-quantum account ID")
+		}
+		if !nkeys.IsValidOperatorID(c.Audience) {
+			return errors.New("succession claim requires a valid operator ID in audience")
+		}
+		if c.Expires <= 0 {
+			return errors.New("succession claim requires a bounded expiration (exp)")
+		}
+		if c.Issuer == c.Subject {
+			return errors.New("succession issuer and subject cannot be the same account")
+		}
+		if issuerIsPQ {
+			if c.PublicKey == "" {
+				return errors.New("post-quantum succession claim requires public_key")
+			}
+			if err := nkeys.MatchPublicKeyToID(c.PublicKey, c.Issuer); err != nil {
+				return fmt.Errorf("succession public_key does not match issuer ID: %w", err)
+			}
+		} else if c.PublicKey != "" && c.PublicKey != c.Issuer {
+			return errors.New("succession public_key does not match classical issuer")
 		}
 	}
 	return nil
@@ -661,6 +702,11 @@ func (e *parsedEnvelope) verifyWithKey(issuerPubKey string, cfg *verifyConfig) e
 			return errors.New("claim failed V1 signature verification")
 		}
 		return errors.New("claim failed V2 signature verification")
+	}
+	if ac, ok := e.claim.(*AccountClaims); ok && len(ac.Predecessors) > 0 {
+		if _, err := ac.verifySuccessionChain(!ac.IsSelfSigned()); err != nil {
+			return fmt.Errorf("invalid predecessor chain: %w", err)
+		}
 	}
 	return nil
 }
@@ -729,6 +775,8 @@ func loadClaims(data []byte) (int, Claims, error) {
 		claim, err = loadAuthorizationRequest(data, id.Version())
 	case AuthorizationResponseClaim:
 		claim, err = loadAuthorizationResponse(data, id.Version())
+	case SuccessionClaim:
+		claim, err = loadSuccession(data, id.Version())
 	case "cluster":
 		return -1, nil, errors.New("ClusterClaims are not supported")
 	case "server":

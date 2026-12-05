@@ -44,6 +44,8 @@ const (
 	AuthorizationRequestClaim = "authorization_request"
 	// AuthorizationResponseClaim is the response for an auth request
 	AuthorizationResponseClaim = "authorization_response"
+	// SuccessionClaim is the type of an account rollover succession consent JWT
+	SuccessionClaim = "succession"
 	// GenericClaim is a type that doesn't match Operator/Account/User/ActionClaim
 	GenericClaim = "generic"
 )
@@ -61,6 +63,8 @@ func IsGenericClaimType(s string) bool {
 	case AuthorizationResponseClaim:
 		fallthrough
 	case ActivationClaim:
+		return false
+	case SuccessionClaim:
 		return false
 	case GenericClaim:
 		return true
