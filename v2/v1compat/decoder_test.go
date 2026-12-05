@@ -27,7 +27,7 @@ import (
 )
 
 func TestNewToken(t *testing.T) {
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -59,7 +59,7 @@ func TestNewToken(t *testing.T) {
 }
 
 func TestBadType(t *testing.T) {
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -88,7 +88,7 @@ func TestBadType(t *testing.T) {
 }
 
 func TestBadAlgo(t *testing.T) {
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -117,7 +117,7 @@ func TestBadAlgo(t *testing.T) {
 }
 
 func TestBadJWT(t *testing.T) {
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -225,7 +225,7 @@ func TestExpiredToken(t *testing.T) {
 }
 
 func TestNotYetValid(t *testing.T) {
-	akp1, err := nkeys.CreateAccount()
+	akp1, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -400,5 +400,52 @@ func TestUsingURLDecoder(t *testing.T) {
 	}
 	if ac == nil {
 		t.Fatal("should have returned activation")
+	}
+}
+
+func TestV1CompatRejectsPostQuantumKeys(t *testing.T) {
+	pqKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqPub, err := pqKP.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqID, err := pqKP.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewGenericClaims(pqPub)
+	if _, err := c.Encode(pqKP); err == nil {
+		t.Fatal("expected v1compat Encode to reject ML-DSA key")
+	}
+	// Ed25519 signer must also be rejected when subject is a PQ key or ID.
+	edKP := createAccountNKey(t)
+	if _, err := NewGenericClaims(pqPub).Encode(edKP); err == nil {
+		t.Fatal("expected v1compat Encode to reject PQ full public key subject")
+	}
+	if _, err := NewGenericClaims(pqID).Encode(edKP); err == nil {
+		t.Fatal("expected v1compat Encode to reject PQ hash ID subject")
+	}
+	c.Issuer = pqPub
+	sig, err := pqKP.Sign([]byte("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Verify("payload", sig) {
+		t.Fatal("expected v1compat Verify to reject ML-DSA key")
+	}
+
+	// Reject crit header parameter in v1compat.
+	critHdr := encodeToString([]byte(`{"typ":"jwt","alg":"ed25519","crit":["exp"]}`))
+	if _, err := parseHeaders(critHdr); err == nil {
+		t.Fatal("expected v1compat parseHeaders to reject crit header")
+	}
+
+	// Reject oversized >1 MiB token in v1compat Decode.
+	oversized := strings.Repeat("A", (1<<20)+1)
+	if _, err := DecodeGeneric(oversized); err == nil {
+		t.Fatal("expected v1compat DecodeGeneric to reject oversized token")
 	}
 }

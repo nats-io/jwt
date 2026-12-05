@@ -57,79 +57,293 @@ type v1ClaimsDataDeletedFields struct {
 	IssuerAccount string    `json:"issuer_account,omitempty"`
 }
 
-// Decode takes a JWT string decodes it and validates it
-// and return the embedded Claims. If the token header
-// doesn't match the expected algorithm, or the claim is
-// not valid or verification fails an error is returned.
-func Decode(token string) (Claims, error) {
+// VerifyOption configures token verification policy (for example, restricting
+// the allowed JOSE algorithms for a server or caller).
+type VerifyOption func(*verifyConfig) error
+
+type verifyConfig struct {
+	allowedAlgs map[string]struct{}
+}
+
+// WithAllowedAlgorithms restricts verification to the specified subset of
+// AllowedAlgorithms(). Passing an empty list or an unsupported algorithm returns
+// an error during verification. When supplied multiple times, the effective
+// allowlist is the intersection of all restrictions.
+func WithAllowedAlgorithms(algs ...string) VerifyOption {
+	return func(cfg *verifyConfig) error {
+		if len(algs) == 0 {
+			return fmt.Errorf("%w: at least one algorithm must be specified", ErrAlgorithmNotAllowed)
+		}
+		allowed := make(map[string]struct{}, len(algs))
+		for _, a := range algs {
+			canon, ok := canonicalHeaderAlg(a)
+			if !ok {
+				return fmt.Errorf("%w: unsupported algorithm %q", ErrAlgorithmNotAllowed, a)
+			}
+			allowed[canon] = struct{}{}
+		}
+		if cfg.allowedAlgs == nil {
+			cfg.allowedAlgs = allowed
+			return nil
+		}
+		for k := range cfg.allowedAlgs {
+			if _, ok := allowed[k]; !ok {
+				delete(cfg.allowedAlgs, k)
+			}
+		}
+		if len(cfg.allowedAlgs) == 0 {
+			return fmt.Errorf("%w: allowed algorithm intersection is empty", ErrAlgorithmNotAllowed)
+		}
+		return nil
+	}
+}
+
+func applyVerifyOptions(opts []VerifyOption) (*verifyConfig, error) {
+	cfg := &verifyConfig{}
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		if err := opt(cfg); err != nil {
+			return nil, err
+		}
+	}
+	return cfg, nil
+}
+
+func (cfg *verifyConfig) checkAlgorithm(alg string) error {
+	if cfg == nil || cfg.allowedAlgs == nil {
+		return nil
+	}
+	canon, ok := canonicalHeaderAlg(alg)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrAlgorithmNotAllowed, alg)
+	}
+	if _, ok := cfg.allowedAlgs[canon]; !ok {
+		return fmt.Errorf("%w: %q", ErrAlgorithmNotAllowed, alg)
+	}
+	return nil
+}
+
+type parsedEnvelope struct {
+	header       *Header
+	headerAlg    nkeys.Alg
+	version      int
+	isV1         bool
+	signingInput string
+	sig          []byte
+	claim        Claims
+}
+
+func isValidIDForPrefixes(id string, prefixes []nkeys.PrefixByte) bool {
+	if prefixes == nil {
+		return true
+	}
+	for _, p := range prefixes {
+		switch p {
+		case nkeys.PrefixByteAccount:
+			if nkeys.IsValidAccountID(id) {
+				return true
+			}
+		case nkeys.PrefixByteOperator:
+			if nkeys.IsValidOperatorID(id) {
+				return true
+			}
+		case nkeys.PrefixByteUser:
+			if nkeys.IsValidUserID(id) {
+				return true
+			}
+		case nkeys.PrefixByteServer:
+			if nkeys.IsValidServerID(id) {
+				return true
+			}
+		case nkeys.PrefixByteCluster:
+			if nkeys.IsValidClusterID(id) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parseEnvelope(token string, asGeneric bool) (*parsedEnvelope, error) {
 	if len(token) > MaxTokenSize {
 		return nil, fmt.Errorf("token size %d exceeds maximum of %d bytes: %w", len(token), MaxTokenSize, ErrTokenTooLarge)
 	}
-	// must have 3 chunks
 	chunks := strings.Split(token, ".")
 	if len(chunks) != 3 {
 		return nil, errors.New("expected 3 chunks")
 	}
 
-	// header
-	if _, err := parseHeaders(chunks[0]); err != nil {
-		return nil, err
-	}
-	// claim
-	data, err := decodeString(chunks[1])
+	header, err := parseHeaders(chunks[0])
 	if err != nil {
 		return nil, err
 	}
-	ver, claim, err := loadClaims(data)
-	if err != nil {
-		return nil, err
+	headerAlg, ok := nkeyAlgForHeader(header.Algorithm)
+	if !ok {
+		return nil, fmt.Errorf("unexpected %q algorithm", header.Algorithm)
 	}
+	isPQ := isPostQuantumAlgorithm(header.Algorithm)
 
-	// sig
-	sig, err := decodeString(chunks[2])
-	if err != nil {
-		return nil, err
-	}
-
-	if ver <= 1 {
-		if !claim.verify(chunks[1], sig) {
-			return nil, errors.New("claim failed V1 signature verification")
+	var data, sig []byte
+	if isPQ {
+		data, err = decodeStringStrict(chunks[1])
+		if err != nil {
+			return nil, err
+		}
+		sig, err = decodeStringStrict(chunks[2])
+		if err != nil {
+			return nil, err
 		}
 	} else {
-		if !claim.verify(token[:len(chunks[0])+len(chunks[1])+1], sig) {
-			return nil, errors.New("claim failed V2 signature verification")
+		data, err = decodeString(chunks[1])
+		if err != nil {
+			return nil, err
+		}
+		sig, err = decodeString(chunks[2])
+		if err != nil {
+			return nil, err
 		}
 	}
 
-	prefixes := claim.ExpectedPrefixes()
-	if prefixes != nil {
-		ok := false
-		issuer := claim.Claims().Issuer
-		for _, p := range prefixes {
-			switch p {
-			case nkeys.PrefixByteAccount:
-				if nkeys.IsValidPublicAccountKey(issuer) {
-					ok = true
-				}
-			case nkeys.PrefixByteOperator:
-				if nkeys.IsValidPublicOperatorKey(issuer) {
-					ok = true
-				}
-			case nkeys.PrefixByteUser:
-				if nkeys.IsValidPublicUserKey(issuer) {
-					ok = true
-				}
-			case nkeys.PrefixByteServer:
-				if nkeys.IsValidPublicServerKey(issuer) {
-					ok = true
-				}
+	isOldHeader := strings.EqualFold(header.Algorithm, AlgorithmNkeyOld)
+	var (
+		ver   int
+		claim Claims
+		isV1  bool
+	)
+
+	if asGeneric {
+		var id identifier
+		if err := json.Unmarshal(data, &id); err != nil {
+			return nil, err
+		}
+		ver = id.Version()
+		if ver > libVersion {
+			return nil, errors.New("JWT was generated by a newer version ")
+		}
+		gc := struct {
+			GenericClaims
+			GenericFields
+		}{}
+		if err := json.Unmarshal(data, &gc); err != nil {
+			return nil, err
+		}
+		if isOldHeader {
+			if ver > 1 {
+				return nil, fmt.Errorf("legacy %q algorithm is not valid for version %d JWT", header.Algorithm, ver)
+			}
+			isV1 = true
+			if gc.GenericClaims.Data == nil {
+				gc.GenericClaims.Data = make(map[string]interface{})
+			}
+			if tp := gc.GenericFields.Type; tp != "" {
+				gc.GenericClaims.Data["type"] = string(tp)
+			}
+			if tp := gc.GenericFields.Tags; len(tp) != 0 {
+				gc.GenericClaims.Data["tags"] = tp
+			}
+		} else {
+			if isPQ && ver < libVersion {
+				return nil, fmt.Errorf("post-quantum JWT requires version %d, got %d", libVersion, ver)
 			}
 		}
-		if !ok {
-			return nil, fmt.Errorf("unable to validate expected prefixes - %v", prefixes)
+		claim = &gc.GenericClaims
+	} else {
+		ver, claim, err = loadClaims(data)
+		if err != nil {
+			return nil, err
+		}
+		if isPQ {
+			if ver < libVersion {
+				return nil, fmt.Errorf("post-quantum JWT requires version %d, got %d", libVersion, ver)
+			}
+		} else if isOldHeader {
+			if ver > 1 {
+				return nil, fmt.Errorf("legacy %q algorithm is not valid for version %d JWT", header.Algorithm, ver)
+			}
+			isV1 = true
+		} else {
+			// v2 ed25519-nkey: legacy GenericClaims without nats.version had ver==0.
+			if _, isGeneric := claim.(*GenericClaims); !isGeneric && ver <= 1 {
+				return nil, fmt.Errorf("version %d JWT cannot use %q algorithm", ver, header.Algorithm)
+			}
 		}
 	}
-	return claim, nil
+
+	signingInput := token[:len(chunks[0])+len(chunks[1])+1]
+	if isV1 {
+		signingInput = chunks[1]
+	}
+
+	return &parsedEnvelope{
+		header:       header,
+		headerAlg:    headerAlg,
+		version:      ver,
+		isV1:         isV1,
+		signingInput: signingInput,
+		sig:          sig,
+		claim:        claim,
+	}, nil
+}
+
+func (e *parsedEnvelope) verifyWithKey(issuerPubKey string, cfg *verifyConfig) error {
+	if err := cfg.checkAlgorithm(e.header.Algorithm); err != nil {
+		return err
+	}
+	issuer := e.claim.Claims().Issuer
+	if nkeys.Algorithm(issuer) != e.headerAlg {
+		return fmt.Errorf("%w: header %q does not match issuer algorithm", ErrAlgorithmMismatch, e.header.Algorithm)
+	}
+	prefixes := e.claim.ExpectedPrefixes()
+	if !isValidIDForPrefixes(issuer, prefixes) {
+		return fmt.Errorf("unable to validate expected prefixes - %v", prefixes)
+	}
+
+	if e.headerAlg == nkeys.AlgEd25519 && issuerPubKey == "" {
+		issuerPubKey = issuer
+	}
+	if issuerPubKey == "" {
+		return ErrIssuerKeyRequired
+	}
+	if err := nkeys.MatchPublicKeyToID(issuerPubKey, issuer); err != nil {
+		return fmt.Errorf("%w: %w", ErrAlgorithmMismatch, err)
+	}
+	kp, err := nkeys.FromPublicKey(issuerPubKey)
+	if err != nil {
+		return err
+	}
+	if kp.Algorithm() != e.headerAlg {
+		return fmt.Errorf("%w: header %q does not match verifying key algorithm", ErrAlgorithmMismatch, e.header.Algorithm)
+	}
+	if expLen, ok := expectedSigLenForAlgorithm(e.header.Algorithm); ok && len(e.sig) != expLen {
+		if e.isV1 {
+			return errors.New("claim failed V1 signature verification")
+		}
+		return errors.New("claim failed V2 signature verification")
+	}
+	if err := kp.Verify([]byte(e.signingInput), e.sig); err != nil {
+		if e.isV1 {
+			return errors.New("claim failed V1 signature verification")
+		}
+		return errors.New("claim failed V2 signature verification")
+	}
+	return nil
+}
+
+// Decode takes a JWT string decodes it and validates it
+// and return the embedded Claims. If the token header
+// doesn't match the expected algorithm, or the claim is
+// not valid or verification fails an error is returned.
+func Decode(token string) (Claims, error) {
+	env, err := parseEnvelope(token, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := env.verifyWithKey("", nil); err != nil {
+		return nil, err
+	}
+	return env.claim, nil
 }
 
 func loadClaims(data []byte) (int, Claims, error) {
@@ -166,7 +380,7 @@ func loadClaims(data []byte) (int, Claims, error) {
 		if err := json.Unmarshal(data, &gc); err != nil {
 			return -1, nil, err
 		}
-		return -1, &gc, nil
+		return id.Version(), &gc, nil
 	}
 
 	return id.Version(), claim, err

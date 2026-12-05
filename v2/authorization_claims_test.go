@@ -22,9 +22,9 @@ import (
 )
 
 func TestNewAuthorizationRequestClaims(t *testing.T) {
-	skp, _ := nkeys.CreateServer()
+	skp, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgEd25519)
 
-	kp, err := nkeys.CreateUser()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatalf("Error creating user: %v", err)
 	}
@@ -157,9 +157,9 @@ func TestAuthorizationResponse_Decode(t *testing.T) {
 }
 
 func TestNewAuthorizationRequestSignerFn(t *testing.T) {
-	skp, _ := nkeys.CreateServer()
+	skp, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgEd25519)
 
-	kp, err := nkeys.CreateUser()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatalf("Error creating user: %v", err)
 	}

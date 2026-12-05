@@ -73,7 +73,7 @@ func AssertFalse(condition bool, t *testing.T) {
 }
 
 func createAccountNKey(t *testing.T) nkeys.KeyPair {
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("error creating account kp", err)
 	}
@@ -81,7 +81,7 @@ func createAccountNKey(t *testing.T) nkeys.KeyPair {
 }
 
 func createUserNKey(t *testing.T) nkeys.KeyPair {
-	kp, err := nkeys.CreateUser()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("error creating account kp", err)
 	}
@@ -89,7 +89,7 @@ func createUserNKey(t *testing.T) nkeys.KeyPair {
 }
 
 func createOperatorNKey(t *testing.T) nkeys.KeyPair {
-	kp, err := nkeys.CreateOperator()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("error creating operator kp", err)
 	}
@@ -97,7 +97,7 @@ func createOperatorNKey(t *testing.T) nkeys.KeyPair {
 }
 
 func createServerNKey(t *testing.T) nkeys.KeyPair {
-	kp, err := nkeys.CreateServer()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("error creating server kp", err)
 	}
@@ -105,7 +105,7 @@ func createServerNKey(t *testing.T) nkeys.KeyPair {
 }
 
 func createClusterNKey(t *testing.T) nkeys.KeyPair {
-	kp, err := nkeys.CreateCluster()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCluster, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("error creating cluster kp", err)
 	}

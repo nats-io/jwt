@@ -28,7 +28,7 @@ import (
 )
 
 func TestNewToken(t *testing.T) {
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -60,7 +60,7 @@ func TestNewToken(t *testing.T) {
 }
 
 func TestBadType(t *testing.T) {
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -89,7 +89,7 @@ func TestBadType(t *testing.T) {
 }
 
 func TestBadAlgo(t *testing.T) {
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -112,7 +112,7 @@ func TestBadAlgo(t *testing.T) {
 }
 
 func TestBadJWT(t *testing.T) {
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -223,7 +223,7 @@ func TestExpiredToken(t *testing.T) {
 }
 
 func TestNotYetValid(t *testing.T) {
-	akp1, err := nkeys.CreateAccount()
+	akp1, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -419,5 +419,154 @@ func TestDecodeTokenSizeLimit(t *testing.T) {
 	_, err = Decode(token)
 	if err != nil && errors.Is(err, ErrTokenTooLarge) {
 		t.Fatal("token at exactly MaxTokenSize should not be rejected for size")
+	}
+
+	// DecodeGeneric must also enforce MaxTokenSize
+	_, err = DecodeGeneric(strings.Repeat("a", MaxTokenSize+1))
+	if !errors.Is(err, ErrTokenTooLarge) {
+		t.Fatalf("expected DecodeGeneric to return ErrTokenTooLarge, got: %v", err)
+	}
+}
+
+func TestAllowedAlgorithms(t *testing.T) {
+	algs := AllowedAlgorithms()
+	AssertEquals(5, len(algs), t)
+	for _, a := range algs {
+		AssertTrue(IsAllowedAlgorithm(a), t)
+	}
+	// Mutating returned slice must not affect subsequent calls.
+	algs[0] = "mutated"
+	AssertEquals(AlgorithmMLDSA44, AllowedAlgorithms()[0], t)
+
+	signing := SigningAlgorithms()
+	AssertEquals(4, len(signing), t)
+	for _, a := range signing {
+		AssertTrue(a != AlgorithmNkeyOld, t)
+	}
+	signing[0] = "mutated"
+	AssertEquals(AlgorithmMLDSA44, SigningAlgorithms()[0], t)
+
+	// Exact-case ML-DSA; legacy Ed25519 case-insensitive; unknown rejected.
+	AssertTrue(IsAllowedAlgorithm("ML-DSA-44"), t)
+	AssertTrue(IsAllowedAlgorithm("ML-DSA-65"), t)
+	AssertTrue(IsAllowedAlgorithm("ML-DSA-87"), t)
+	AssertTrue(IsAllowedAlgorithm("ed25519-nkey"), t)
+	AssertTrue(IsAllowedAlgorithm("ED25519-NKEY"), t)
+	AssertTrue(IsAllowedAlgorithm("ed25519"), t)
+	AssertFalse(IsAllowedAlgorithm("ml-dsa-44"), t)
+	AssertFalse(IsAllowedAlgorithm("ml-dsa-65"), t)
+	AssertFalse(IsAllowedAlgorithm("ml-dsa-87"), t)
+	AssertFalse(IsAllowedAlgorithm("ML-DSA-44 "), t)
+	AssertFalse(IsAllowedAlgorithm("none"), t)
+	AssertFalse(IsAllowedAlgorithm(""), t)
+}
+
+func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
+	for _, tc := range []struct {
+		alg     nkeys.Alg
+		joseAlg string
+	}{
+		{nkeys.AlgMLDSA44, AlgorithmMLDSA44},
+		{nkeys.AlgMLDSA65, AlgorithmMLDSA65},
+		{nkeys.AlgMLDSA87, AlgorithmMLDSA87},
+	} {
+		kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, tc.alg)
+		AssertNoError(err, t)
+		id, err := kp.ID()
+		AssertNoError(err, t)
+
+		gc := NewGenericClaims(id)
+		gc.Data["k"] = "v"
+		tok, err := gc.Encode(kp)
+		AssertNoError(err, t)
+
+		chunks := strings.Split(tok, ".")
+		AssertEquals(3, len(chunks), t)
+		hdr, err := parseHeaders(chunks[0])
+		AssertNoError(err, t)
+		AssertEquals(tc.joseAlg, hdr.Algorithm, t)
+		AssertEquals(id, gc.Issuer, t)
+
+		// Decode and DecodeGeneric must fail closed without issuer key.
+		if c, err := Decode(tok); c != nil || !errors.Is(err, ErrIssuerKeyRequired) {
+			t.Fatalf("expected ErrIssuerKeyRequired from Decode for %s, got claim=%v err=%v", tc.joseAlg, c, err)
+		}
+		if c, err := DecodeGeneric(tok); c != nil || !errors.Is(err, ErrIssuerKeyRequired) {
+			t.Fatalf("expected ErrIssuerKeyRequired from DecodeGeneric for %s, got claim=%v err=%v", tc.joseAlg, c, err)
+		}
+
+		// Mismatched header algorithm on doEncode must fail.
+		_, err = gc.doEncode(&Header{TokenTypeJwt, AlgorithmNkey}, kp, gc, nil)
+		if !errors.Is(err, ErrAlgorithmMismatch) {
+			t.Fatalf("expected ErrAlgorithmMismatch when encoding %s with ed25519-nkey header, got: %v", tc.joseAlg, err)
+		}
+	}
+
+	// Curve keys cannot sign JWTs.
+	xkp, err := nkeys.CreateCurveKeys()
+	AssertNoError(err, t)
+	gc := NewGenericClaims("sub")
+	if _, err := gc.Encode(xkp); err == nil {
+		t.Fatal("expected curve key Encode to fail")
+	}
+
+	// Reject crit header parameter (RFC 7515 §4.1.11) and b64=false (RFC 7797).
+	critHdr := encodeToString([]byte(`{"typ":"JWT","alg":"ML-DSA-44","crit":["exp"]}`))
+	if _, err := parseHeaders(critHdr); err == nil {
+		t.Fatal("expected crit header to be rejected")
+	}
+	b64Hdr := encodeToString([]byte(`{"typ":"JWT","alg":"ML-DSA-44","b64":false}`))
+	if _, err := parseHeaders(b64Hdr); err == nil {
+		t.Fatal("expected b64=false header to be rejected")
+	}
+	lowerPQHdr := encodeToString([]byte(`{"typ":"JWT","alg":"ml-dsa-44"}`))
+	if _, err := parseHeaders(lowerPQHdr); err == nil {
+		t.Fatal("expected lowercase ml-dsa-44 header to be rejected")
+	}
+
+	// Reject ML-DSA header paired with v1 payload shape.
+	pqKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqID, _ := pqKP.ID()
+	v1Payload := encodeToString([]byte(fmt.Sprintf(`{"iss":%q,"sub":%q,"type":"operator"}`, pqID, pqID)))
+	pqHdr := encodeToString([]byte(`{"typ":"JWT","alg":"ML-DSA-44"}`))
+	sig, err := pqKP.Sign([]byte(pqHdr + "." + v1Payload))
+	AssertNoError(err, t)
+	v1PQTok := pqHdr + "." + v1Payload + "." + encodeToString(sig)
+	if _, err := Decode(v1PQTok); err == nil {
+		t.Fatal("expected ML-DSA token with v1 payload to be rejected")
+	}
+
+	// Reject ML-DSA token with non-strict base64url (embedded newline).
+	gc2 := NewGenericClaims(pqID)
+	goodTok, err := gc2.Encode(pqKP)
+	AssertNoError(err, t)
+	parts := strings.Split(goodTok, ".")
+	nonStrictTok := parts[0] + "\n." + parts[1] + "." + parts[2]
+	if _, err := Decode(nonStrictTok); err == nil {
+		t.Fatal("expected non-strict base64url PQ token to be rejected")
+	}
+
+	// Reject header/issuer algorithm mismatch (ML-DSA-44 header with Ed25519 issuer).
+	edKP := createAccountNKey(t)
+	edPub := publicKey(edKP, t)
+	mismatchedPayload := encodeToString([]byte(fmt.Sprintf(`{"iss":%q,"sub":%q,"nats":{"type":"generic","version":2}}`, edPub, edPub)))
+	mismatchedSig, err := pqKP.Sign([]byte(pqHdr + "." + mismatchedPayload))
+	AssertNoError(err, t)
+	if _, err := Decode(pqHdr + "." + mismatchedPayload + "." + encodeToString(mismatchedSig)); !errors.Is(err, ErrAlgorithmMismatch) {
+		t.Fatalf("expected ErrAlgorithmMismatch for ML-DSA-44 header with Ed25519 issuer, got: %v", err)
+	}
+
+	// External SignFn returning a bad signature must fail at EncodeWithSigner.
+	otherKP := createAccountNKey(t)
+	pubOnlyKP, err := nkeys.FromPublicKey(edPub)
+	AssertNoError(err, t)
+	gc3 := NewGenericClaims(edPub)
+	_, err = gc3.EncodeWithSigner(pubOnlyKP, func(pub string, data []byte) ([]byte, error) {
+		AssertEquals(edPub, pub, t)
+		return otherKP.Sign(data)
+	})
+	if err == nil {
+		t.Fatal("expected EncodeWithSigner to reject signature from wrong key")
 	}
 }

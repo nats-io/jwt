@@ -108,6 +108,13 @@ func (c *ClaimsData) doEncode(header *Header, kp nkeys.KeyPair, claim Claims) (s
 		return "", errors.New("subject is not set")
 	}
 
+	if kp.Algorithm() != nkeys.AlgEd25519 {
+		return "", errors.New("v1compat only supports Ed25519 keys")
+	}
+	if nkeys.Algorithm(c.Subject).IsPostQuantum() {
+		return "", errors.New("v1compat only supports Ed25519 subjects")
+	}
+
 	h, err := serialize(header)
 	if err != nil {
 		return "", err
@@ -210,6 +217,9 @@ func parseClaims(s string, target Claims) error {
 // Client code need to insure that the public key in the
 // claim is trusted.
 func (c *ClaimsData) Verify(payload string, sig []byte) bool {
+	if nkeys.Algorithm(c.Issuer) != nkeys.AlgEd25519 {
+		return false
+	}
 	// decode the public key
 	kp, err := nkeys.FromPublicKey(c.Issuer)
 	if err != nil {
@@ -244,6 +254,9 @@ func (c *ClaimsData) IsSelfSigned() bool {
 // doesn't match the expected algorithm, or the claim is
 // not valid or verification fails an error is returned.
 func Decode(token string, target Claims) error {
+	if len(token) > 1024*1024 {
+		return errors.New("token too large")
+	}
 	// must have 3 chunks
 	chunks := strings.Split(token, ".")
 	if len(chunks) != 3 {
