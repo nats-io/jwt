@@ -203,8 +203,11 @@ func (a *Account) HasExternalAuthorization() bool {
 }
 
 // EnableExternalAuthorization helper function to setup external authorization.
+// Full user public keys are normalized to canonical user IDs.
 func (a *Account) EnableExternalAuthorization(users ...string) {
-	a.Authorization.AuthUsers.Add(users...)
+	for _, u := range users {
+		a.Authorization.AuthUsers.Add(normalizeIDIfPublicKey(u, nkeys.PrefixByteUser))
+	}
 }
 
 func (ac *ExternalAuthorization) Validate(vr *ValidationResults) {
@@ -214,7 +217,7 @@ func (ac *ExternalAuthorization) Validate(vr *ValidationResults) {
 	// Make sure users are all valid user nkeys.
 	// Make sure allowed accounts are all valid account nkeys.
 	for _, u := range ac.AuthUsers {
-		if !nkeys.IsValidPublicUserKey(u) {
+		if !nkeys.IsValidUserID(u) {
 			vr.AddError("AuthUser %q is not a valid user public key", u)
 		}
 	}
@@ -224,7 +227,7 @@ func (ac *ExternalAuthorization) Validate(vr *ValidationResults) {
 			continue
 		} else if a == AnyAccount {
 			continue
-		} else if !nkeys.IsValidPublicAccountKey(a) {
+		} else if !nkeys.IsValidAccountID(a) {
 			vr.AddError("Account %q is not a valid account public key", a)
 		}
 	}
@@ -249,10 +252,14 @@ func (ct ClusterTraffic) Valid() error {
 
 // Account holds account specific claims data
 type Account struct {
+	// PublicKey holds the full encoded post-quantum public key for Subject.
+	// Omitted for classical Ed25519 accounts where Subject is the public key.
+	PublicKey          string                `json:"public_key,omitempty"`
 	Imports            Imports               `json:"imports,omitempty"`
 	Exports            Exports               `json:"exports,omitempty"`
 	Limits             OperatorLimits        `json:"limits,omitempty"`
 	SigningKeys        SigningKeys           `json:"signing_keys,omitempty"`
+	Predecessors       []AccountPredecessor  `json:"predecessors,omitempty"`
 	Revocations        RevocationList        `json:"revocations,omitempty"`
 	DefaultPermissions Permissions           `json:"default_permissions,omitempty"`
 	Mappings           Mapping               `json:"mappings,omitempty"`
@@ -279,7 +286,14 @@ type MsgTrace struct {
 
 // Validate checks if the account is valid, based on the wrapper
 func (a *Account) Validate(acct *AccountClaims, vr *ValidationResults) {
-	a.Imports.Validate(acct.Subject, vr)
+	validIDs := make([]string, 0, 1+len(a.Predecessors))
+	validIDs = append(validIDs, acct.Subject)
+	for _, p := range a.Predecessors {
+		if p.Account != "" {
+			validIDs = append(validIDs, p.Account)
+		}
+	}
+	a.Imports.validateForAccountIDs(validIDs, vr)
 	a.Exports.Validate(vr)
 	a.Limits.Validate(vr)
 	a.DefaultPermissions.Validate(vr)
@@ -318,13 +332,18 @@ func (a *Account) Validate(acct *AccountClaims, vr *ValidationResults) {
 		// Check for wildcard restrictions
 		if !a.Limits.WildcardExports {
 			for _, ex := range a.Exports {
-				if ex.Subject.HasWildCards() {
+				if ex != nil && ex.Subject.HasWildCards() {
 					vr.AddError("the account contains wildcard exports that are not allowed by the operator")
 				}
 			}
 		}
 	}
 	a.SigningKeys.Validate(vr)
+	for k := range a.Revocations {
+		if k != All && !nkeys.IsValidUserID(k) {
+			vr.AddError("revocation %q is not a valid user ID", k)
+		}
+	}
 	a.Info.Validate(vr)
 
 	if err := a.ClusterTraffic.Valid(); err != nil {
@@ -338,7 +357,9 @@ type AccountClaims struct {
 	Account `json:"nats,omitempty"`
 }
 
-// NewAccountClaims creates a new account JWT
+// NewAccountClaims creates a new account JWT.
+// For post-quantum accounts that will be signed by an operator, pass the full
+// encoded public key (kp.PublicKey()) so PublicKey is populated automatically.
 func NewAccountClaims(subject string) *AccountClaims {
 	if subject == "" {
 		return nil
@@ -355,7 +376,7 @@ func NewAccountClaims(subject string) *AccountClaims {
 		JetStreamLimits{0, 0, 0, 0, 0, 0, 0, false},
 		JetStreamTieredLimits{},
 	}
-	c.Subject = subject
+	c.Subject, c.PublicKey = normalizeSubjectKey(subject, "")
 	c.Mappings = Mapping{}
 	return c
 }
@@ -366,8 +387,82 @@ func (a *AccountClaims) Encode(pair nkeys.KeyPair) (string, error) {
 }
 
 func (a *AccountClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
-	if !nkeys.IsValidPublicAccountKey(a.Subject) {
+	a.Subject, a.PublicKey = normalizeSubjectKey(a.Subject, a.PublicKey)
+	if !nkeys.IsValidAccountID(a.Subject) {
 		return "", errors.New("expected subject to be account public key")
+	}
+	if pair != nil && a.PublicKey == "" && pair.Algorithm().IsPostQuantum() {
+		if id, err := pair.ID(); err == nil && id == a.Subject {
+			if pub, err := pair.PublicKey(); err == nil {
+				a.PublicKey = pub
+			}
+		}
+	}
+	if !nkeys.Algorithm(a.Subject).IsPostQuantum() && a.PublicKey == a.Subject {
+		a.PublicKey = ""
+	}
+	if err := validateSubjectPublicKey(a.Subject, a.PublicKey, nkeys.PrefixByteAccount); err != nil {
+		return "", err
+	}
+	subIsPQ := nkeys.Algorithm(a.Subject).IsPostQuantum()
+	if pair != nil && subIsPQ && !pair.Algorithm().IsPostQuantum() {
+		return "", fmt.Errorf("%w: classical issuer cannot sign post-quantum account", ErrAlgorithmMismatch)
+	}
+	for k, scope := range a.SigningKeys {
+		if scope != nil && scope.SigningKey() != k {
+			return "", fmt.Errorf("scoped signing key map entry %q does not match scope key %q", k, scope.SigningKey())
+		}
+		if nkeys.Algorithm(k).IsPostQuantum() {
+			if !subIsPQ {
+				return "", errors.New("classical account cannot have post-quantum signing keys")
+			}
+			if !nkeys.IsValidPublicAccountKey(k) {
+				return "", fmt.Errorf("%q is not a valid account signing key", k)
+			}
+		}
+	}
+	if len(a.Predecessors) > 0 {
+		if !subIsPQ {
+			return "", errors.New("classical account cannot have predecessors")
+		}
+		if pair != nil && !pair.Algorithm().IsPostQuantum() {
+			return "", fmt.Errorf("%w: account with predecessors must be signed by a post-quantum key", ErrAlgorithmMismatch)
+		}
+		for _, p := range a.Predecessors {
+			if scope, ok := a.SigningKeys.GetScope(p.Account); ok && scope != nil {
+				return "", fmt.Errorf("predecessor account %q cannot be registered as a scoped signing key", p.Account)
+			}
+		}
+		requireAllLinkedAt := false
+		if pair != nil {
+			if signerID, err := pair.ID(); err == nil && signerID != a.Subject {
+				requireAllLinkedAt = true
+			}
+		}
+		if _, err := a.verifySuccessionChain(requireAllLinkedAt); err != nil {
+			return "", fmt.Errorf("invalid predecessor chain: %w", err)
+		}
+	}
+	for _, ex := range a.Exports {
+		if ex == nil {
+			return "", errors.New("null export is not allowed")
+		}
+	}
+	for _, im := range a.Imports {
+		if im == nil {
+			return "", errors.New("null import is not allowed")
+		}
+		if im.Account != "" {
+			im.Account = normalizeIDIfPublicKey(im.Account, nkeys.PrefixByteAccount)
+		}
+	}
+	for idx, u := range a.Authorization.AuthUsers {
+		a.Authorization.AuthUsers[idx] = normalizeIDIfPublicKey(u, nkeys.PrefixByteUser)
+	}
+	for idx, acc := range a.Authorization.AllowedAccounts {
+		if acc != AnyAccount {
+			a.Authorization.AllowedAccounts[idx] = normalizeIDIfPublicKey(acc, nkeys.PrefixByteAccount)
+		}
 	}
 	sort.Sort(a.Exports)
 	sort.Sort(a.Imports)
@@ -402,7 +497,45 @@ func (a *AccountClaims) Validate(vr *ValidationResults) {
 	a.ClaimsData.Validate(vr)
 	a.Account.Validate(a, vr)
 
-	if nkeys.IsValidPublicAccountKey(a.ClaimsData.Issuer) {
+	if a.Subject != "" {
+		if err := validateSubjectPublicKey(a.Subject, a.PublicKey, nkeys.PrefixByteAccount); err != nil {
+			vr.AddError("%s", err.Error())
+		}
+		subIsPQ := nkeys.Algorithm(a.Subject).IsPostQuantum()
+		if subIsPQ && a.Issuer != "" && !nkeys.Algorithm(a.Issuer).IsPostQuantum() {
+			vr.AddError("classical issuer cannot sign post-quantum account")
+		}
+		if !subIsPQ {
+			for sk := range a.SigningKeys {
+				if nkeys.Algorithm(sk).IsPostQuantum() {
+					vr.AddError("classical account cannot have post-quantum signing keys")
+				}
+			}
+		}
+	}
+
+	if len(a.Predecessors) > 0 {
+		if !nkeys.Algorithm(a.Subject).IsPostQuantum() {
+			vr.AddError("classical account cannot have predecessors")
+		}
+		if a.Issuer != "" && !nkeys.Algorithm(a.Issuer).IsPostQuantum() {
+			vr.AddError("account with predecessors must be signed by a post-quantum key")
+		}
+		requireAllLinkedAt := a.Issuer != "" && !a.IsSelfSigned()
+		if _, err := a.verifySuccessionChain(requireAllLinkedAt); err != nil {
+			vr.AddError("invalid predecessor chain: %s", err)
+		}
+		for _, p := range a.Predecessors {
+			if scope, ok := a.SigningKeys.GetScope(p.Account); ok && scope != nil {
+				vr.AddError("predecessor account %q cannot be registered as a scoped signing key", p.Account)
+			}
+		}
+		if a.IsSelfSigned() {
+			vr.AddWarning("self-signed account JWT with predecessors requires operator signature")
+		}
+	}
+
+	if nkeys.IsValidAccountID(a.ClaimsData.Issuer) {
 		if !a.Limits.IsEmpty() {
 			vr.AddWarning("self-signed account JWTs shouldn't contain operator limits")
 		}
@@ -430,21 +563,346 @@ func (a *AccountClaims) GetTags() TagList {
 	return a.Account.Tags
 }
 
-// DidSign checks the claims against the account's public key and its signing keys
-func (a *AccountClaims) DidSign(c Claims) bool {
-	if c != nil {
-		issuer := c.Claims().Issuer
-		if issuer == a.Subject {
+// SubjectPublicKey returns the full encoded NKey public key for the account's
+// subject when available (PublicKey for PQ keys, or Subject for classical Ed25519).
+func (a *AccountClaims) SubjectPublicKey() string {
+	if a.PublicKey != "" {
+		return a.PublicKey
+	}
+	if nkeys.IsValidPublicKey(a.Subject) {
+		return a.Subject
+	}
+	return ""
+}
+
+// ResolveKey resolves a canonical account issuer ID to its full encoded NKey
+// public key from the account subject or SigningKeys. It implements KeyResolver.
+// ResolveKey provides key lookup for signature verification only; callers must
+// still enforce DidSign, UserScope.ValidateScopedSigner, revocations, and Validate.
+func (a *AccountClaims) ResolveKey(issuerID string) (string, bool) {
+	if a == nil || issuerID == "" {
+		return "", false
+	}
+	if issuerID == a.Subject {
+		if pub := a.SubjectPublicKey(); pub != "" {
+			return pub, true
+		}
+		return "", false
+	}
+	if _, ok := a.SigningKeys[issuerID]; ok {
+		return issuerID, true
+	}
+	for sk := range a.SigningKeys {
+		if nkeys.MatchPublicKeyToID(sk, issuerID) == nil {
+			return sk, true
+		}
+	}
+	return "", false
+}
+
+// CanonicalAccountID returns the oldest predecessor account ID when the
+// account has rolled over, or a.Subject otherwise. Servers use this as the
+// stable namespace for storage and cross-account wiring across rollovers.
+func (a *AccountClaims) CanonicalAccountID() string {
+	if a == nil {
+		return ""
+	}
+	if len(a.Predecessors) > 0 {
+		return a.Predecessors[0].Account
+	}
+	return a.Subject
+}
+
+func (a *AccountClaims) isPredecessor(id string) bool {
+	if a == nil || id == "" {
+		return false
+	}
+	for _, p := range a.Predecessors {
+		if p.Account == id {
 			return true
 		}
-		uc, ok := c.(*UserClaims)
-		if ok && uc.IssuerAccount == a.Subject {
-			return a.SigningKeys.Contains(issuer)
+	}
+	return false
+}
+
+// HasAccountID reports whether id matches the account's current Subject or any
+// predecessor account ID in Predecessors.
+func (a *AccountClaims) HasAccountID(id string) bool {
+	if a == nil || id == "" {
+		return false
+	}
+	return id == a.Subject || a.isPredecessor(id)
+}
+
+// VerifySuccessionChain cryptographically verifies every link in Predecessors
+// without applying wall-clock expiration checks (checking nbf/exp against
+// LinkedAt so short-lived enrollment consent supports long-lived links).
+// For operator-signed (non-self-signed) accounts, every link must have a
+// positive LinkedAt timestamp.
+func (a *AccountClaims) VerifySuccessionChain() ([]*SuccessionClaims, error) {
+	requireAllLinkedAt := a != nil && a.Issuer != "" && !a.IsSelfSigned()
+	return a.verifySuccessionChain(requireAllLinkedAt)
+}
+
+func (a *AccountClaims) verifySuccessionChain(requireAllLinkedAt bool) ([]*SuccessionClaims, error) {
+	if a == nil || len(a.Predecessors) == 0 {
+		return nil, nil
+	}
+	if len(a.Predecessors) > MaxPredecessorChain {
+		return nil, fmt.Errorf("predecessor chain length %d exceeds maximum of %d", len(a.Predecessors), MaxPredecessorChain)
+	}
+	if !nkeys.IsValidAccountID(a.Subject) || !nkeys.Algorithm(a.Subject).IsPostQuantum() {
+		return nil, errors.New("account with predecessors must have a post-quantum subject ID")
+	}
+
+	seen := make(map[string]struct{}, len(a.Predecessors)+1)
+	seen[a.Subject] = struct{}{}
+	out := make([]*SuccessionClaims, 0, len(a.Predecessors))
+	var prevLinkedAt int64
+
+	for i, p := range a.Predecessors {
+		if !nkeys.IsValidAccountID(p.Account) {
+			return nil, fmt.Errorf("predecessor[%d].account %q is not a valid account ID", i, p.Account)
 		}
-		at, ok := c.(*ActivationClaims)
-		if ok && at.IssuerAccount == a.Subject {
-			return a.SigningKeys.Contains(issuer)
+		if _, dup := seen[p.Account]; dup {
+			return nil, fmt.Errorf("duplicate or circular predecessor account %q", p.Account)
 		}
+		seen[p.Account] = struct{}{}
+
+		if p.Token == "" {
+			return nil, fmt.Errorf("predecessor[%d].token is required", i)
+		}
+		sc, err := DecodeSuccessionClaims(p.Token)
+		if err != nil {
+			return nil, fmt.Errorf("predecessor[%d].token invalid: %w", i, err)
+		}
+		var vr ValidationResults
+		sc.validateWithTimeChecks(&vr, false)
+		if vr.IsBlocking(false) {
+			return nil, fmt.Errorf("predecessor[%d].token validation failed: %s", i, vr.Errors()[0])
+		}
+		if sc.Issuer != p.Account {
+			return nil, fmt.Errorf("predecessor[%d].token issuer %q does not match account %q", i, sc.Issuer, p.Account)
+		}
+		target := a.Subject
+		if i+1 < len(a.Predecessors) {
+			target = a.Predecessors[i+1].Account
+		}
+		if sc.Subject != target {
+			return nil, fmt.Errorf("predecessor[%d].token subject %q does not match next account %q", i, sc.Subject, target)
+		}
+		if p.LinkedAt < 0 {
+			return nil, fmt.Errorf("predecessor[%d].linked_at cannot be negative", i)
+		}
+		needLinkedAt := requireAllLinkedAt || i < len(a.Predecessors)-1
+		if needLinkedAt && p.LinkedAt == 0 {
+			return nil, fmt.Errorf("predecessor[%d].linked_at is required", i)
+		}
+		if p.LinkedAt > 0 {
+			if sc.NotBefore > 0 && p.LinkedAt < sc.NotBefore {
+				return nil, fmt.Errorf("predecessor[%d].linked_at %d is before token nbf %d", i, p.LinkedAt, sc.NotBefore)
+			}
+			// RFC 7519 §4.1.4: exp is exclusive (current/linked time must be strictly < exp).
+			if sc.Expires > 0 && p.LinkedAt >= sc.Expires {
+				return nil, fmt.Errorf("predecessor[%d].linked_at %d is at or after token exp %d", i, p.LinkedAt, sc.Expires)
+			}
+			if prevLinkedAt > 0 && p.LinkedAt < prevLinkedAt {
+				return nil, fmt.Errorf("predecessor[%d].linked_at %d precedes previous link %d", i, p.LinkedAt, prevLinkedAt)
+			}
+			prevLinkedAt = p.LinkedAt
+		}
+		out = append(out, sc)
+	}
+	return out, nil
+}
+
+// VerifySuccessionRequest decodes and cryptographically verifies a self-signed
+// rollover enrollment CSR JWT from the successor account N, then verifies its
+// succession consent(s) against expectedAudience and now. Prefer this entry
+// point (or VerifySuccessionRequestFrom for multi-hop rollovers) over calling
+// VerifySuccession on an unverified AccountClaims struct.
+func VerifySuccessionRequest(token string, expectedAudience string, now time.Time, opts ...VerifyOption) (*AccountClaims, []*SuccessionClaims, error) {
+	claims, err := DecodeWithOptions(token, opts...)
+	if err != nil {
+		return nil, nil, err
+	}
+	ac, ok := claims.(*AccountClaims)
+	if !ok {
+		return nil, nil, errors.New("not account claim")
+	}
+	scs, err := ac.VerifySuccession(expectedAudience, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ac, scs, nil
+}
+
+// VerifySuccessionRequestFrom decodes and verifies a self-signed rollover CSR
+// JWT against the Operator's previously authenticated AccountClaims for the
+// direct predecessor account.
+func VerifySuccessionRequestFrom(token string, prior *AccountClaims, expectedAudience string, now time.Time, opts ...VerifyOption) (*AccountClaims, []*SuccessionClaims, error) {
+	claims, err := DecodeWithOptions(token, opts...)
+	if err != nil {
+		return nil, nil, err
+	}
+	ac, ok := claims.(*AccountClaims)
+	if !ok {
+		return nil, nil, errors.New("not account claim")
+	}
+	scs, err := ac.VerifySuccessionFrom(prior, expectedAudience, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ac, scs, nil
+}
+
+// VerifySuccession validates a rollover enrollment request on an already
+// signature-verified self-signed AccountClaims (see VerifySuccessionRequest).
+// Every consent token in Predecessors must match expectedAudience and be
+// currently valid at now; for multi-hop re-rollovers carrying historical
+// expired consents, use VerifySuccessionFrom with the Operator's stored
+// AccountClaims for the direct predecessor.
+func (a *AccountClaims) VerifySuccession(expectedAudience string, now time.Time) ([]*SuccessionClaims, error) {
+	if a == nil || len(a.Predecessors) == 0 {
+		return nil, errors.New("account claim has no predecessors")
+	}
+	if !a.IsSelfSigned() {
+		return nil, errors.New("rollover enrollment request must be self-signed by the successor account")
+	}
+	if !nkeys.IsValidOperatorID(expectedAudience) {
+		return nil, fmt.Errorf("expected audience %q is not a valid operator ID", expectedAudience)
+	}
+	scs, err := a.verifySuccessionChain(false)
+	if err != nil {
+		return nil, err
+	}
+	nowUnix := now.UTC().Unix()
+	for i, sc := range scs {
+		if sc.Audience != expectedAudience {
+			return nil, fmt.Errorf("predecessor[%d] audience %q does not match expected operator %q", i, sc.Audience, expectedAudience)
+		}
+		if sc.NotBefore > 0 && nowUnix < sc.NotBefore {
+			return nil, fmt.Errorf("predecessor[%d] succession token is not yet valid", i)
+		}
+		if sc.Expires <= 0 || nowUnix >= sc.Expires {
+			return nil, fmt.Errorf("predecessor[%d] succession token is expired", i)
+		}
+	}
+	return scs, nil
+}
+
+// VerifySuccessionFrom validates a rollover enrollment request against prior,
+// the Operator's previously authenticated AccountClaims for the direct
+// predecessor account. It verifies that:
+//   - a is self-signed by the successor N (caller must have verified the outer JWT),
+//   - prior.Subject equals the newest predecessor account ID,
+//   - all earlier entries in a.Predecessors exactly match prior.Predecessors
+//     (preserving operator-attested tokens and LinkedAt timestamps), and
+//   - the newest consent token matches expectedAudience and is valid at now.
+func (a *AccountClaims) VerifySuccessionFrom(prior *AccountClaims, expectedAudience string, now time.Time) ([]*SuccessionClaims, error) {
+	if prior == nil {
+		return nil, errors.New("prior account claims required")
+	}
+	if a == nil || len(a.Predecessors) == 0 {
+		return nil, errors.New("account claim has no predecessors")
+	}
+	if !a.IsSelfSigned() {
+		return nil, errors.New("rollover enrollment request must be self-signed by the successor account")
+	}
+	if !nkeys.IsValidOperatorID(expectedAudience) {
+		return nil, fmt.Errorf("expected audience %q is not a valid operator ID", expectedAudience)
+	}
+	expectedLen := len(prior.Predecessors) + 1
+	if len(a.Predecessors) != expectedLen {
+		return nil, fmt.Errorf("predecessor chain length %d does not match prior chain length + 1 (%d)", len(a.Predecessors), expectedLen)
+	}
+	for i, prev := range prior.Predecessors {
+		if a.Predecessors[i] != prev {
+			return nil, fmt.Errorf("predecessor[%d] does not match operator-attested prior history", i)
+		}
+	}
+	if a.Predecessors[len(a.Predecessors)-1].Account != prior.Subject {
+		return nil, fmt.Errorf("newest predecessor %q does not match prior account subject %q", a.Predecessors[len(a.Predecessors)-1].Account, prior.Subject)
+	}
+	scs, err := a.verifySuccessionChain(false)
+	if err != nil {
+		return nil, err
+	}
+	latest := scs[len(scs)-1]
+	if latest.Audience != expectedAudience {
+		return nil, fmt.Errorf("succession token audience %q does not match expected operator %q", latest.Audience, expectedAudience)
+	}
+	nowUnix := now.UTC().Unix()
+	if latest.NotBefore > 0 && nowUnix < latest.NotBefore {
+		return nil, errors.New("succession token is not yet valid")
+	}
+	if latest.Expires <= 0 || nowUnix >= latest.Expires {
+		return nil, errors.New("succession token is expired")
+	}
+	return scs, nil
+}
+
+// VerifySuccessionAtCutoff verifies the predecessor chain (requiring positive
+// LinkedAt on every link) and checks that any classical Ed25519 predecessor
+// link was stamped with LinkedAt <= cutoff. Callers must first verify the
+// outer Account JWT was signed by a trusted PQ Operator.
+func (a *AccountClaims) VerifySuccessionAtCutoff(cutoff time.Time) error {
+	if _, err := a.verifySuccessionChain(true); err != nil {
+		return err
+	}
+	cutoffUnix := cutoff.UTC().Unix()
+	for i, p := range a.Predecessors {
+		if nkeys.Algorithm(p.Account) == nkeys.AlgEd25519 {
+			if p.LinkedAt <= 0 {
+				return fmt.Errorf("predecessor[%d] Ed25519 link missing linked_at timestamp", i)
+			}
+			if p.LinkedAt > cutoffUnix {
+				return fmt.Errorf("predecessor[%d] Ed25519 link timestamp %d exceeds cutoff %d", i, p.LinkedAt, cutoffUnix)
+			}
+		}
+	}
+	return nil
+}
+
+// DidSign checks the claims against the account's public key, signing keys,
+// and active predecessor signing keys during account rollover.
+func (a *AccountClaims) DidSign(c Claims) bool {
+	if c == nil {
+		return false
+	}
+	issuer := c.Claims().Issuer
+	var (
+		issuerAcc  string
+		hasIssAcct bool
+	)
+	switch cl := c.(type) {
+	case *UserClaims:
+		issuerAcc = cl.IssuerAccount
+		hasIssAcct = true
+	case *ActivationClaims:
+		issuerAcc = cl.IssuerAccount
+		hasIssAcct = true
+	case *AuthorizationResponseClaims:
+		issuerAcc = cl.IssuerAccount
+		hasIssAcct = true
+	}
+	if issuer == a.Subject {
+		if hasIssAcct && issuerAcc != "" {
+			return a.HasAccountID(issuerAcc)
+		}
+		return true
+	}
+	if !hasIssAcct {
+		return false
+	}
+	// Pre-rollover tokens signed directly by a predecessor principal have
+	// IssuerAccount == "" and Issuer == pred.Account. They remain valid iff
+	// pred.Account is still present in a.SigningKeys.
+	if issuerAcc == "" {
+		return a.isPredecessor(issuer) && a.SigningKeys.Contains(issuer)
+	}
+	if a.HasAccountID(issuerAcc) {
+		return a.SigningKeys.Contains(issuer)
 	}
 	return false
 }

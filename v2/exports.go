@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/nats-io/nkeys"
 )
 
 // ResponseType is used to store an export response type
@@ -196,6 +198,11 @@ func (e *Export) Validate(vr *ValidationResults) {
 				vr.AddError("Account Token Position %d matches '%s' but must match a * in: %s",
 					e.AccountTokenPosition, tk, e.Subject)
 			}
+		}
+	}
+	for k := range e.Revocations {
+		if k != All && !nkeys.IsValidAccountID(k) {
+			vr.AddError("revocation %q is not a valid account ID", k)
 		}
 	}
 	e.Info.Validate(vr)

@@ -478,3 +478,173 @@ func TestUserClaimsSignerFn(t *testing.T) {
 		t.Fatalf("claims validation should not have failed, got %+v", vr.Issues)
 	}
 }
+
+func TestPQTrustChainAndKeyBinding(t *testing.T) {
+	// PQ Operator (ML-DSA-87) -> PQ Account (ML-DSA-65) -> PQ User (ML-DSA-44)
+	opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA87)
+	AssertNoError(err, t)
+	opPub, _ := opKP.PublicKey()
+	opID, _ := opKP.ID()
+
+	opSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+	AssertNoError(err, t)
+	opSKPub, _ := opSK.PublicKey()
+	opSKID, _ := opSK.ID()
+
+	// Self-signed PQ Operator auto-populates PublicKey even when constructed with ID only.
+	oc := NewOperatorClaims(opID)
+	oc.SigningKeys.Add(opSKPub)
+	opTok, err := oc.Encode(opKP)
+	AssertNoError(err, t)
+	AssertEquals(opPub, oc.PublicKey, t)
+
+	// Self-signed PQ Operator decodes directly via DecodeOperatorClaims.
+	ocDec, err := DecodeOperatorClaims(opTok)
+	AssertNoError(err, t)
+	AssertEquals(opID, ocDec.Subject, t)
+	AssertEquals(opPub, ocDec.SubjectPublicKey(), t)
+	AssertTrue(ocDec.HasSigningKey(opSKID), t)
+	AssertTrue(ocDec.HasSigningKey(opSKPub), t)
+
+	// Delegated PQ Operator JWT (signed by operator signing key, iss != sub) must NOT self-verify via Decode.
+	delegatedOpTok, err := oc.Encode(opSK)
+	AssertNoError(err, t)
+	if _, err := DecodeOperatorClaims(delegatedOpTok); err == nil {
+		t.Fatal("expected delegated PQ operator JWT to require resolver")
+	}
+	_, err = DecodeWithResolver(delegatedOpTok, ocDec.ResolveKey)
+	AssertNoError(err, t)
+
+	// PQ Account constructed from full public key normalizes Subject=ID, PublicKey=full.
+	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
+	AssertNoError(err, t)
+	accPub, _ := accKP.PublicKey()
+	accID, _ := accKP.ID()
+
+	accSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	accSKPub, _ := accSK.PublicKey()
+	accSKID, _ := accSK.ID()
+
+	ac := NewAccountClaims(accPub)
+	AssertEquals(accID, ac.Subject, t)
+	AssertEquals(accPub, ac.PublicKey, t)
+	ac.SigningKeys.Add(accSKPub)
+
+	// Self-signed PQ Account decodes directly and triggers self-signed limits warning.
+	selfAccTok, err := ac.Encode(accKP)
+	AssertNoError(err, t)
+	selfAcc, err := DecodeAccountClaims(selfAccTok)
+	AssertNoError(err, t)
+	vr := CreateValidationResults()
+	selfAcc.Validate(vr)
+	AssertFalse(vr.IsBlocking(false), t)
+	AssertTrue(len(vr.Warnings()) > 0, t)
+
+	// Operator-signed PQ Account requires operator resolver.
+	accTok, err := ac.Encode(opSK)
+	AssertNoError(err, t)
+	if _, err := DecodeAccountClaims(accTok); err == nil {
+		t.Fatal("expected operator-signed PQ account JWT to require issuer key")
+	}
+	accClaim, err := DecodeWithResolver(accTok, ocDec.ResolveKey)
+	AssertNoError(err, t)
+	acDec := accClaim.(*AccountClaims)
+	AssertTrue(ocDec.DidSign(acDec), t)
+	AssertEquals(accPub, acDec.SubjectPublicKey(), t)
+
+	// PQ User signed by PQ Account signing key (IssuerAccount normalized from full key to ID).
+	uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	uPub, _ := uKP.PublicKey()
+	uID, _ := uKP.ID()
+	uc := NewUserClaims(uPub)
+	uc.IssuerAccount = accPub // full key normalized to ID on Encode
+	uTok, err := uc.Encode(accSK)
+	AssertNoError(err, t)
+	AssertEquals(accID, uc.IssuerAccount, t)
+	if _, err := DecodeUserClaims(uTok); err == nil {
+		t.Fatal("expected PQ user JWT to require issuer key")
+	}
+	ut, err := ParseUnverified(uTok)
+	AssertNoError(err, t)
+	AssertEquals(accSKID, ut.Issuer(), t)
+	AssertEquals(accID, ut.IssuerAccount(), t)
+	AssertEquals(uID, ut.Subject(), t)
+	verifiedUser, err := ut.Verify(acDec.ResolveKey)
+	AssertNoError(err, t)
+	ucDec := verifiedUser.(*UserClaims)
+	AssertTrue(acDec.DidSign(ucDec), t)
+	AssertEquals(uPub, ucDec.SubjectPublicKey(), t)
+
+	// Classical User signed by PQ Account is allowed (top-down migration).
+	edUKP := createUserNKey(t)
+	edUPub := publicKey(edUKP, t)
+	edUC := NewUserClaims(edUPub)
+	edUTok, err := edUC.Encode(accKP)
+	AssertNoError(err, t)
+	edVerified, err := DecodeWithResolver(edUTok, acDec.ResolveKey)
+	AssertNoError(err, t)
+	AssertEquals("", edVerified.(*UserClaims).PublicKey, t)
+	AssertEquals(edUPub, edVerified.(*UserClaims).SubjectPublicKey(), t)
+
+	// Monotonic rule violations must fail on Encode and Validate.
+	edOpKP := createOperatorNKey(t)
+	edAccKP := createAccountNKey(t)
+	// Classical operator cannot have PQ signing key.
+	badOp := NewOperatorClaims(publicKey(edOpKP, t))
+	badOp.SigningKeys.Add(opSKPub)
+	if _, err := badOp.Encode(edOpKP); err == nil {
+		t.Fatal("expected classical operator with PQ signing key to fail encode")
+	}
+	// Classical account cannot have PQ signing key.
+	badAcc := NewAccountClaims(publicKey(edAccKP, t))
+	badAcc.SigningKeys.Add(accSKPub)
+	if _, err := badAcc.Encode(edOpKP); err == nil {
+		t.Fatal("expected classical account with PQ signing key to fail encode")
+	}
+	// Classical operator cannot sign PQ account.
+	pqAcc2 := NewAccountClaims(accPub)
+	if _, err := pqAcc2.Encode(edOpKP); err == nil {
+		t.Fatal("expected classical operator signing PQ account to fail encode")
+	}
+	// Classical account cannot sign PQ user.
+	pqUser2 := NewUserClaims(uPub)
+	if _, err := pqUser2.Encode(edAccKP); err == nil {
+		t.Fatal("expected classical account signing PQ user to fail encode")
+	}
+	// Mismatched PublicKey on PQ user fails encode and parse.
+	otherUKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	otherUPub, _ := otherUKP.PublicKey()
+	badUser := NewUserClaims(uID)
+	badUser.PublicKey = otherUPub
+	if _, err := badUser.Encode(accKP); err == nil {
+		t.Fatal("expected mismatched PublicKey to fail encode")
+	}
+	// Tampered unbound PublicKey in raw JWT fails ParseUnverified immediately.
+	hdr := encodeToString([]byte(`{"typ":"JWT","alg":"ML-DSA-44"}`))
+	badPayload := encodeToString([]byte(
+		`{"iss":"` + accID + `","sub":"` + uID + `","nats":{"public_key":"` + otherUPub + `","type":"user","version":2}}`,
+	))
+	fakeSig, err := accKP.Sign([]byte(hdr + "." + badPayload))
+	AssertNoError(err, t)
+	if _, err := ParseUnverified(hdr + "." + badPayload + "." + encodeToString(fakeSig)); err == nil {
+		t.Fatal("expected ParseUnverified to reject unbound public_key")
+	}
+	// ExternalAuthorization accepts PQ user/account IDs and X-Wing XKey, rejects curve ID.
+	xwingKP, err := nkeys.CreateCurveKeys()
+	AssertNoError(err, t)
+	xwingPub, _ := xwingKP.PublicKey()
+	xwingID, _ := xwingKP.ID()
+	acDec.Authorization.AuthUsers.Add(uID)
+	acDec.Authorization.AllowedAccounts.Add(accID)
+	acDec.Authorization.XKey = xwingPub
+	vr = CreateValidationResults()
+	acDec.Validate(vr)
+	AssertFalse(vr.IsBlocking(false), t)
+	acDec.Authorization.XKey = xwingID
+	vr = CreateValidationResults()
+	acDec.Validate(vr)
+	AssertTrue(vr.IsBlocking(false), t)
+}

@@ -61,7 +61,7 @@ func createActivation(t *testing.T, e *v1jwt.Export, target string, signer nkeys
 }
 
 func TestMigrateOperator(t *testing.T) {
-	okp, err := nkeys.CreateOperator()
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 
 	opk, err := okp.PublicKey()
@@ -85,7 +85,7 @@ func TestMigrateOperator(t *testing.T) {
 	oc.AccountServerURL = "http://localhost:9090/jwt/v1"
 	oc.SystemAccount = sapk
 
-	sk, err := nkeys.CreateOperator()
+	sk, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	psk, err := sk.PublicKey()
 	AssertNoError(err, t)
@@ -109,10 +109,10 @@ func TestMigrateOperator(t *testing.T) {
 }
 
 func TestMigrateAccount(t *testing.T) {
-	okp, err := nkeys.CreateOperator()
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 
-	akp, err := nkeys.CreateAccount()
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	apk, err := akp.PublicKey()
 	AssertNoError(err, t)
@@ -128,7 +128,7 @@ func TestMigrateAccount(t *testing.T) {
 	ac.Tags.Add("a")
 
 	// create an import
-	ea, err := nkeys.CreateAccount()
+	ea, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	hex := createExport("help")
 	ac.Imports.Add(createImport(t, hex, apk, ea))
@@ -153,14 +153,14 @@ func TestMigrateAccount(t *testing.T) {
 	ac.Limits.WildcardExports = true
 
 	// add a signing key
-	sk, err := nkeys.CreateAccount()
+	sk, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	psk, err := sk.PublicKey()
 	AssertNoError(err, t)
 	ac.Account.SigningKeys.Add(psk)
 
 	// add a revocation
-	ukp, err := nkeys.CreateUser()
+	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	upk, err := ukp.PublicKey()
 	AssertNoError(err, t)
@@ -179,7 +179,7 @@ func TestMigrateAccount(t *testing.T) {
 }
 
 func TestMigrateUser(t *testing.T) {
-	ukp, err := nkeys.CreateUser()
+	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	upk, err := ukp.PublicKey()
 	AssertNoError(err, t)
@@ -206,7 +206,7 @@ func TestMigrateUser(t *testing.T) {
 
 	uc.BearerToken = true
 
-	akp, err := nkeys.CreateAccount()
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	tok, err := uc.Encode(akp)
 	AssertNoError(err, t)
@@ -226,11 +226,11 @@ func TestMigrateUser(t *testing.T) {
 }
 
 func TestMigrateUserWithDeprecatedLimits(t *testing.T) {
-	ukp, err := nkeys.CreateUser()
+	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	upk, err := ukp.PublicKey()
 	AssertNoError(err, t)
-	akp, err := nkeys.CreateAccount()
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	uc := v1jwt.NewUserClaims(upk)
 	uc.Name = "U"
@@ -244,11 +244,11 @@ func TestMigrateUserWithDeprecatedLimits(t *testing.T) {
 }
 
 func TestMigrateUserToGeneric(t *testing.T) {
-	ukp, err := nkeys.CreateUser()
+	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	upk, err := ukp.PublicKey()
 	AssertNoError(err, t)
-	akp, err := nkeys.CreateAccount()
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	uc := v1jwt.NewUserClaims(upk)
 	uc.Name = "U"
@@ -265,7 +265,7 @@ func TestMigrateUserToGeneric(t *testing.T) {
 }
 
 func TestMigrateActivationWithDeprecatedLimits(t *testing.T) {
-	akp, err := nkeys.CreateAccount()
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	apk, err := akp.PublicKey()
 	AssertNoError(err, t)

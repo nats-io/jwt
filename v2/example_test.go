@@ -12,7 +12,7 @@ import (
 
 func TestExample(t *testing.T) {
 	// create an operator key pair (private key)
-	okp, err := nkeys.CreateOperator()
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestExample(t *testing.T) {
 	oc := jwt.NewOperatorClaims(opk)
 	oc.Name = "O"
 	// add an operator signing key to sign accounts
-	oskp, err := nkeys.CreateOperator()
+	oskp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestExample(t *testing.T) {
 	}
 
 	// create an account keypair
-	akp, err := nkeys.CreateAccount()
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestExample(t *testing.T) {
 	ac := jwt.NewAccountClaims(apk)
 	ac.Name = "A"
 	// create a signing key that we can use for issuing users
-	askp, err := nkeys.CreateAccount()
+	askp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestExample(t *testing.T) {
 	// because they will be signed by the account. The server will
 	// look up the account get a list of keys the account has and
 	// verify that the user was issued by one of those keys
-	ukp, err := nkeys.CreateUser()
+	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nkeys"
 )
@@ -349,5 +350,104 @@ func Test_ParseCredsWithCrLfs(t *testing.T) {
 	}
 	if pk != pk2 {
 		t.Fatal("expected keys to match")
+	}
+}
+
+func Test_PQCredsUtilsAndIssueUserJWT(t *testing.T) {
+	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	accID, _ := accKP.ID()
+	accSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	accSKPub, _ := accSK.PublicKey()
+
+	for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87} {
+		uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+		AssertNoError(err, t)
+		uPub, _ := uKP.PublicKey()
+		uID, _ := uKP.ID()
+		uSeed, _ := uKP.Seed()
+
+		// IssueUserJWT accepts canonical account ID, sets Name to canonical ID (not 2KB pub), preserves Subject=ID.
+		tok, err := IssueUserJWT(accSK, accID, uPub, "", time.Hour, "tag1")
+		AssertNoError(err, t)
+
+		verified, err := DecodeWithKey(tok, accSKPub)
+		AssertNoError(err, t)
+		uc := verified.(*UserClaims)
+		AssertEquals(uID, uc.Subject, t)
+		AssertEquals(uPub, uc.PublicKey, t)
+		AssertEquals(uID, uc.Name, t)
+		AssertEquals(accID, uc.IssuerAccount, t)
+		AssertTrue(uc.HasEmptyPermissions(), t)
+
+		// DecorateJWT works on PQ User JWT.
+		dec, err := DecorateJWT(tok)
+		AssertNoError(err, t)
+		AssertTrue(strings.Contains(string(dec), "BEGIN NATS USER JWT"), t)
+
+		// FormatUserConfig and FormatUserConfigWithKey work and round-trip via ParseDecorated*.
+		creds, err := FormatUserConfig(tok, uSeed)
+		AssertNoError(err, t)
+		credsVerified, err := FormatUserConfigWithKey(tok, uSeed, accSKPub)
+		AssertNoError(err, t)
+		AssertTrue(bytes.Equal(creds, credsVerified), t)
+
+		parsedTok, err := ParseDecoratedJWT(creds)
+		AssertNoError(err, t)
+		AssertEquals(tok, parsedTok, t)
+
+		parsedKP, err := ParseDecoratedUserNKey(creds)
+		AssertNoError(err, t)
+		parsedID, _ := parsedKP.ID()
+		AssertEquals(uID, parsedID, t)
+
+		// Mismatched PQ user seed must fail FormatUserConfig.
+		otherUKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+		AssertNoError(err, t)
+		otherSeed, _ := otherUKP.Seed()
+		if _, err := FormatUserConfig(tok, otherSeed); err == nil {
+			t.Fatalf("expected FormatUserConfig to reject mismatched %s seed", alg)
+		}
+		// Wrong issuer key must fail FormatUserConfigWithKey.
+		accPub, _ := accKP.PublicKey()
+		if _, err := FormatUserConfigWithKey(tok, uSeed, accPub); err == nil {
+			t.Fatalf("expected FormatUserConfigWithKey to reject wrong issuer key for %s", alg)
+		}
+
+		// ParseDecoratedJWT must reject seed-only PEM files and raw NKey seeds.
+		seedPEM, err := DecorateSeed(uSeed)
+		AssertNoError(err, t)
+		if _, err := ParseDecoratedJWT(seedPEM); err == nil {
+			t.Fatalf("expected ParseDecoratedJWT to reject seed-only PEM block for %s", alg)
+		}
+		if _, err := ParseDecoratedJWT(uSeed); err == nil {
+			t.Fatalf("expected ParseDecoratedJWT to reject raw NKey seed for %s", alg)
+		}
+
+		// Reordered creds (seed block BEFORE JWT block) must still extract the JWT and seed cleanly.
+		reordered := append(append([]byte(nil), seedPEM...), dec...)
+		reorderedTok, err := ParseDecoratedJWT(reordered)
+		AssertNoError(err, t)
+		AssertEquals(tok, reorderedTok, t)
+		reorderedKP, err := ParseDecoratedUserNKey(reordered)
+		AssertNoError(err, t)
+		reorderedID, _ := reorderedKP.ID()
+		AssertEquals(uID, reorderedID, t)
+
+		// ParseDecoratedNKey handles leading whitespace on undecorated seed lines.
+		indentedSeed := append([]byte("   "), uSeed...)
+		indentedKP, err := ParseDecoratedNKey(indentedSeed)
+		AssertNoError(err, t)
+		indentedID, _ := indentedKP.ID()
+		AssertEquals(uID, indentedID, t)
+	}
+
+	// ParseDecoratedUserNKey must reject non-user PQ seeds cleanly.
+	accSeed, _ := accKP.Seed()
+	accSeedPEM, err := DecorateSeed(accSeed)
+	AssertNoError(err, t)
+	if _, err := ParseDecoratedUserNKey(accSeedPEM); err == nil {
+		t.Fatal("expected ParseDecoratedUserNKey to reject PQ account seed")
 	}
 }
