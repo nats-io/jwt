@@ -694,6 +694,12 @@ func (a *AccountClaims) verifySuccessionChain(requireAllLinkedAt bool) ([]*Succe
 		if p.LinkedAt < 0 {
 			return nil, fmt.Errorf("predecessor[%d].linked_at cannot be negative", i)
 		}
+		if p.AuthExpires < 0 {
+			return nil, fmt.Errorf("predecessor[%d].auth_expires cannot be negative", i)
+		}
+		if p.AuthExpires > 0 && p.LinkedAt > 0 && p.AuthExpires <= p.LinkedAt {
+			return nil, fmt.Errorf("predecessor[%d].auth_expires %d must be after linked_at %d", i, p.AuthExpires, p.LinkedAt)
+		}
 		needLinkedAt := requireAllLinkedAt || i < len(a.Predecessors)-1
 		if needLinkedAt && p.LinkedAt == 0 {
 			return nil, fmt.Errorf("predecessor[%d].linked_at is required", i)

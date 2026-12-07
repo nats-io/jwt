@@ -658,3 +658,105 @@ func TestSuccessionAdversarialRejections(t *testing.T) {
 		t.Fatal("expected VerifySuccession to reject foreign audience on hop 0")
 	}
 }
+
+func TestAccountPredecessorAuthExpires(t *testing.T) {
+	opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	opID, _ := opKP.ID()
+	opPub, _ := opKP.PublicKey()
+
+	oldA := createAccountNKey(t)
+	oldAPub := publicKey(oldA, t)
+	newN, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	newNPub, _ := newN.PublicKey()
+
+	past := time.Now().UTC().Add(-48 * time.Hour)
+	sc := NewSuccessionClaims(newNPub)
+	sc.Audience = opID
+	sc.NotBefore = past.Add(-time.Hour).Unix()
+	sc.Expires = past.Add(2 * time.Hour).Unix()
+	scTok, err := sc.Encode(oldA)
+	AssertNoError(err, t)
+
+	// 1. AuthExpires in the past (still > LinkedAt) MUST still validate and decode cleanly
+	// so AccountClaims never becomes invalid at cutover.
+	ac := NewAccountClaims(newNPub)
+	ac.Predecessors = []AccountPredecessor{
+		{
+			Account:     oldAPub,
+			Token:       scTok,
+			LinkedAt:    past.Unix(),
+			AuthExpires: past.Add(24 * time.Hour).Unix(),
+		},
+	}
+	tok, err := ac.Encode(opKP)
+	AssertNoError(err, t)
+	dec, err := DecodeWithKey(tok, opPub)
+	AssertNoError(err, t)
+	decAC := dec.(*AccountClaims)
+	AssertEquals(past.Add(24*time.Hour).Unix(), decAC.Predecessors[0].AuthExpires, t)
+	vr := CreateValidationResults()
+	decAC.Validate(vr)
+	AssertTrue(vr.IsEmpty(), t)
+
+	// 2. Negative AuthExpires rejected.
+	acNeg := NewAccountClaims(newNPub)
+	acNeg.Predecessors = []AccountPredecessor{
+		{Account: oldAPub, Token: scTok, LinkedAt: past.Unix(), AuthExpires: -1},
+	}
+	if _, err := acNeg.Encode(opKP); err == nil {
+		t.Fatal("expected negative auth_expires to be rejected")
+	}
+
+	// 3. AuthExpires <= LinkedAt rejected.
+	acEq := NewAccountClaims(newNPub)
+	acEq.Predecessors = []AccountPredecessor{
+		{Account: oldAPub, Token: scTok, LinkedAt: past.Unix(), AuthExpires: past.Unix()},
+	}
+	if _, err := acEq.Encode(opKP); err == nil {
+		t.Fatal("expected auth_expires == linked_at to be rejected")
+	}
+	acBefore := NewAccountClaims(newNPub)
+	acBefore.Predecessors = []AccountPredecessor{
+		{Account: oldAPub, Token: scTok, LinkedAt: past.Unix(), AuthExpires: past.Unix() - 10},
+	}
+	if _, err := acBefore.Encode(opKP); err == nil {
+		t.Fatal("expected auth_expires < linked_at to be rejected")
+	}
+
+	// 4. Multi-hop VerifySuccessionFrom preserves prior AuthExpires and rejects tampering.
+	hop2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
+	AssertNoError(err, t)
+	hop2Pub, _ := hop2.PublicKey()
+	now := time.Now().UTC()
+	sc2 := NewSuccessionClaims(hop2Pub)
+	sc2.Audience = opID
+	sc2.Expires = now.Add(time.Hour).Unix()
+	sc2Tok, err := sc2.Encode(newN)
+	AssertNoError(err, t)
+
+	csrHop2 := NewAccountClaims(hop2Pub)
+	csrHop2.Predecessors = []AccountPredecessor{
+		decAC.Predecessors[0],
+		{Account: decAC.Subject, Token: sc2Tok},
+	}
+	csrTok, err := csrHop2.Encode(hop2)
+	AssertNoError(err, t)
+	_, _, err = VerifySuccessionRequestFrom(csrTok, decAC, opID, now)
+	AssertNoError(err, t)
+
+	// Tampering with prior AuthExpires must fail VerifySuccessionRequestFrom.
+	csrTampered := NewAccountClaims(hop2Pub)
+	tampered := decAC.Predecessors[0]
+	tampered.AuthExpires += 3600
+	csrTampered.Predecessors = []AccountPredecessor{
+		tampered,
+		{Account: decAC.Subject, Token: sc2Tok},
+	}
+	tamperedTok, err := csrTampered.Encode(hop2)
+	AssertNoError(err, t)
+	if _, _, err := VerifySuccessionRequestFrom(tamperedTok, decAC, opID, now); err == nil {
+		t.Fatal("expected VerifySuccessionRequestFrom to reject tampered prior AuthExpires")
+	}
+}

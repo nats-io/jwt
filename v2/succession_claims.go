@@ -38,6 +38,14 @@ type AccountPredecessor struct {
 	// LinkedAt is the Unix timestamp (seconds) stamped by the Operator when the
 	// succession link was first accepted, carried forward on subsequent reissues.
 	LinkedAt int64 `json:"linked_at,omitempty"`
+	// AuthExpires is an optional Operator-attested Unix timestamp (seconds) after
+	// which legacy authentication (predecessor-signed credentials or credentials
+	// with issuer_account equal to this predecessor) and classical auth-callout
+	// compatibility are no longer accepted, even if keys remain in SigningKeys.
+	// Zero means no automatic time cutoff (governed by SigningKeys and server
+	// algorithm policy). Never expires account identity lineage (HasAccountID,
+	// JetStream continuity, or imports/exports).
+	AuthExpires int64 `json:"auth_expires,omitempty"`
 }
 
 // Succession holds the NATS-specific payload of a SuccessionClaims JWT.
