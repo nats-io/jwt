@@ -318,11 +318,7 @@ func (ar *AuthorizationResponseClaims) Encode(pair nkeys.KeyPair) (string, error
 }
 
 func (ar *AuthorizationResponseClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
-	ar.Subject = normalizeIDIfPublicKey(ar.Subject, nkeys.PrefixByteUser)
-	ar.Audience = normalizeIDIfPublicKey(ar.Audience, nkeys.PrefixByteServer)
-	if ar.IssuerAccount != "" {
-		ar.IssuerAccount = normalizeIDIfPublicKey(ar.IssuerAccount, nkeys.PrefixByteAccount)
-	}
+	ar.Normalize()
 	ar.Type = AuthorizationResponseClaim
 	return ar.ClaimsData.encode(pair, ar, fn)
 }
