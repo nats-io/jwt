@@ -161,8 +161,11 @@ func (sk *SigningKeys) UnmarshalJSON(data []byte) error {
 	for _, i := range a {
 		switch v := i.(type) {
 		case string:
-			if _, dup := parsed[v]; dup {
-				return fmt.Errorf("duplicate signing key %q", v)
+			if existing, dup := parsed[v]; dup {
+				if nkeys.Algorithm(v).IsPostQuantum() || existing != nil {
+					return fmt.Errorf("duplicate signing key %q", v)
+				}
+				continue
 			}
 			parsed[v] = nil
 		case map[string]interface{}:
@@ -176,8 +179,10 @@ func (sk *SigningKeys) UnmarshalJSON(data []byte) error {
 				if err := json.Unmarshal(d, &us); err != nil {
 					return err
 				}
-				if _, dup := parsed[us.Key]; dup {
-					return fmt.Errorf("duplicate signing key %q", us.Key)
+				if existing, dup := parsed[us.Key]; dup {
+					if nkeys.Algorithm(us.Key).IsPostQuantum() || existing == nil {
+						return fmt.Errorf("duplicate signing key %q", us.Key)
+					}
 				}
 				parsed[us.Key] = us
 			default:

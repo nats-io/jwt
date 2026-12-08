@@ -1088,16 +1088,26 @@ func TestReviewerAuditRegressions(t *testing.T) {
 	AssertFalse(migratedDec.DidSignWithStrict(rotBySKDec, false), t)
 
 	// 5. hasPQPrincipal on classical Account with redundant classical PublicKey == Subject:
-	//    Must NOT treat PublicKey == A_old as a PQ principal or allow A_old inside SigningKeys.
+	//    Must NOT treat PublicKey == A_old as a PQ principal. Classical accounts listing
+	//    their own key in SigningKeys emit a non-blocking warning (v2.8.3 compat),
+	//    while PQ accounts listing their active principal in SigningKeys are blocked.
 	acRedundantPub := NewAccountClaims(accOldPub)
 	acRedundantPub.PublicKey = accOldPub
 	acRedundantPub.SigningKeys.Add(accOldPub)
+	AssertFalse(acRedundantPub.hasPQPrincipal(), t)
 	vr := CreateValidationResults()
 	acRedundantPub.Validate(vr)
-	AssertTrue(vr.IsBlocking(false), t)
+	AssertFalse(vr.IsBlocking(false), t)
+	AssertTrue(len(vr.Warnings()) > 0, t)
 
-	// 6. Decoder-level checkClaimBindings rejects hand-crafted RotationClaims JWTs that
-	//    bypass EncodeWithSigner (invalid prev digest, classical aud, keep_previous_signing_key on operator).
+	acPQSelfSK := NewAccountClaims(accOldPub)
+	acPQSelfSK.PublicKey = accP1Pub
+	acPQSelfSK.SigningKeys.Add(accP1Pub)
+	AssertTrue(acPQSelfSK.hasPQPrincipal(), t)
+	vrPQ := CreateValidationResults()
+	acPQSelfSK.Validate(vrPQ)
+	AssertTrue(vrPQ.IsBlocking(false), t)
+
 	signRawEd := func(payloadJSON string, signer nkeys.KeyPair) string {
 		hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"typ":"JWT","alg":"ed25519-nkey"}`))
 		pay := base64.RawURLEncoding.EncodeToString([]byte(payloadJSON))
@@ -1106,6 +1116,29 @@ func TestReviewerAuditRegressions(t *testing.T) {
 		AssertNoError(e, t)
 		return input + "." + base64.RawURLEncoding.EncodeToString(sig)
 	}
+
+	// Classical account with legacy self-in-signing_keys, duplicate signing keys,
+	// and invalid revocation keys decodes and validates without blocking (warnings only).
+	legacyClassicalTok := signRawEd(fmt.Sprintf(
+		`{"jti":"LEG1","iat":%d,"iss":%q,"sub":%q,"nats":{"limits":{"exports":-1},"signing_keys":[%q,%q],"revocations":{"not-a-user-key":%d},"exports":[{"name":"e","subject":"foo.>","type":"stream","revocations":{"not-an-acc-key":%d}}],"type":"account","version":2}}`,
+		now.Unix(), opEdPub, accOldPub, accOldPub, accOldPub, now.Unix(), now.Unix()), opEd)
+	legacyDec, err := DecodeAccountClaims(legacyClassicalTok)
+	AssertNoError(err, t)
+	vrLeg := CreateValidationResults()
+	legacyDec.Validate(vrLeg)
+	AssertFalse(vrLeg.IsBlocking(false), t)
+	AssertTrue(len(vrLeg.Warnings()) >= 3, t)
+
+	// PQ account with invalid revocation keys still produces blocking errors.
+	pqBadRev := NewAccountClaims(accP1Pub)
+	pqBadRev.Revocations = RevocationList{"not-a-user-key": now.Unix()}
+	pqBadRev.Exports.Add(&Export{Name: "e", Subject: "foo.>", Type: Stream, Revocations: RevocationList{"not-an-acc-key": now.Unix()}})
+	vrPQRev := CreateValidationResults()
+	pqBadRev.Validate(vrPQRev)
+	AssertTrue(vrPQRev.IsBlocking(false), t)
+
+	// 6. Decoder-level checkClaimBindings rejects hand-crafted RotationClaims JWTs that
+	//    bypass EncodeWithSigner (invalid prev digest, classical aud, keep_previous_signing_key on operator).
 	validPrev := TokenDigest(migratedTok)
 	expUnix := now.Add(10 * time.Minute).Unix()
 

@@ -611,7 +611,7 @@ func (e *parsedEnvelope) checkClaimBindings() error {
 			if scope != nil && scope.SigningKey() != k {
 				return fmt.Errorf("scoped signing key map entry %q does not match scope key %q", k, scope.SigningKey())
 			}
-			if principalID != "" && (k == principalID || nkeys.MatchPublicKeyToID(k, principalID) == nil) {
+			if (c.hasPQPrincipal() || nkeys.Algorithm(k).IsPostQuantum()) && principalID != "" && (k == principalID || nkeys.MatchPublicKeyToID(k, principalID) == nil) {
 				return fmt.Errorf("account principal key %q cannot also be listed in signing_keys", principalID)
 			}
 			if nkeys.Algorithm(k).IsPostQuantum() && !nkeys.IsValidPublicAccountKey(k) {

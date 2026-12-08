@@ -606,7 +606,10 @@ func TestExportsImportsSigningKeysTypesUserCoverage(t *testing.T) {
 
 	var skOut SigningKeys
 	AssertError(skOut.UnmarshalJSON([]byte(`{not-array}`)), t)
-	AssertError(skOut.UnmarshalJSON([]byte(`["A","A"]`)), t)
+	// Classical plain duplicates are tolerated (v2.8.3 compat), while mixed unscoped+scoped
+	// duplicates and PQ duplicates are rejected.
+	AssertNoError(skOut.UnmarshalJSON([]byte(`["A","A"]`)), t)
+	AssertError(skOut.UnmarshalJSON([]byte(`["A",{"kind":"user_scope","key":"A","role":"r"}]`)), t)
 	AssertError(skOut.UnmarshalJSON([]byte(`[{"kind":"user_scope","key":123}]`)), t)
 	AssertError(skOut.UnmarshalJSON([]byte(`[{"kind":"unknown_scope","key":"A"}]`)), t)
 

@@ -297,8 +297,9 @@ type MsgTrace struct {
 
 // Validate checks if the account is valid, based on the wrapper
 func (a *Account) Validate(acct *AccountClaims, vr *ValidationResults) {
+	isPQAccount := acct != nil && (acct.hasPQPrincipal() || nkeys.Algorithm(acct.Issuer).IsPostQuantum())
 	a.Imports.Validate(acct.Subject, vr)
-	a.Exports.Validate(vr)
+	a.Exports.validateForAccount(isPQAccount, vr)
 	a.Limits.Validate(vr)
 	a.DefaultPermissions.Validate(vr)
 	a.Mappings.Validate(vr)
@@ -348,7 +349,11 @@ func (a *Account) Validate(acct *AccountClaims, vr *ValidationResults) {
 	}
 	for k := range a.Revocations {
 		if k != All && !nkeys.IsValidUserID(k) {
-			vr.AddError("revocation %q is not a valid user ID", k)
+			if isPQAccount || nkeys.Algorithm(k).IsPostQuantum() {
+				vr.AddError("revocation %q is not a valid user ID", k)
+			} else {
+				vr.AddWarning("revocation %q is not a valid user ID", k)
+			}
 		}
 	}
 	a.Info.Validate(vr)
@@ -483,7 +488,11 @@ func (a *AccountClaims) Validate(vr *ValidationResults) {
 		principalID := a.PrincipalID()
 		for sk := range a.SigningKeys {
 			if principalID != "" && (sk == principalID || nkeys.MatchPublicKeyToID(sk, principalID) == nil) {
-				vr.AddError("account principal key %q cannot also be listed in signing_keys", principalID)
+				if a.hasPQPrincipal() || nkeys.Algorithm(sk).IsPostQuantum() {
+					vr.AddError("account principal key %q cannot also be listed in signing_keys", principalID)
+				} else {
+					vr.AddWarning("account principal key %q should not also be listed in signing_keys", principalID)
+				}
 			}
 		}
 	}
@@ -524,6 +533,13 @@ func (a *AccountClaims) AccountID() string {
 		return ""
 	}
 	return a.Subject
+}
+
+func (a *AccountClaims) hasPQPrincipal() bool {
+	if a == nil {
+		return false
+	}
+	return nkeys.Algorithm(a.Subject).IsPostQuantum() || nkeys.Algorithm(a.PublicKey).IsPostQuantum()
 }
 
 // PrincipalPublicKey returns the full encoded NKey public key of the account's
