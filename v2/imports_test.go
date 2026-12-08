@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nkeys"
 )
 
 func TestImportValidation(t *testing.T) {
@@ -632,5 +634,159 @@ func TestImportAllowTrace(t *testing.T) {
 	i.Validate("", vr)
 	if !vr.IsEmpty() {
 		t.Fatalf("validation should have been ok, got %+v", vr.Issues)
+	}
+}
+
+func TestPQImportOfflineValidation(t *testing.T) {
+	expKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	expID, _ := expKP.ID()
+	expPub, _ := expKP.PublicKey()
+	expAC := NewAccountClaims(expPub)
+
+	impKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	impID, _ := impKP.ID()
+	impPub, _ := impKP.PublicKey()
+
+	act := NewActivationClaims(impPub)
+	AssertEquals(impID, act.Subject, t)
+	act.ImportSubject = "foo.>"
+	act.ImportType = Stream
+	tok, err := act.Encode(expKP)
+	AssertNoError(err, t)
+
+	i := &Import{
+		Name:    "pq-stream",
+		Subject: "foo.bar",
+		Account: expID,
+		Type:    Stream,
+		Token:   tok,
+	}
+	vr := CreateValidationResults()
+	i.Validate(impID, vr)
+	if vr.IsBlocking(false) {
+		t.Fatalf("expected PQ import offline validation to be non-blocking, got: %+v", vr.Issues)
+	}
+	if len(vr.Warnings()) != 1 {
+		t.Fatalf("expected 1 non-blocking warning for unverified PQ activation, got: %+v", vr.Issues)
+	}
+
+	// Online validation via ValidateWithResolver verifies the PQ activation signature cleanly.
+	impACBase := NewAccountClaims(impPub)
+	vr = CreateValidationResults()
+	i.ValidateWithResolver(impACBase, expAC.ResolveKey, vr)
+	if !vr.IsEmpty() {
+		t.Fatalf("expected PQ import ValidateWithResolver to pass without issues, got: %+v", vr.Issues)
+	}
+
+	// ValidateWithResolver enforces WithAllowedAlgorithms.
+	vr = CreateValidationResults()
+	i.ValidateWithResolver(impACBase, expAC.ResolveKey, vr, WithAllowedAlgorithms(AlgorithmMLDSA87))
+	if !vr.IsBlocking(false) {
+		t.Fatal("expected ValidateWithResolver to reject ML-DSA-44 activation under ML-DSA-87-only policy")
+	}
+
+	// ValidateWithResolver rejects a forged PQ activation signed by a different key.
+	otherKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	forgedTok, err := act.Encode(otherKP)
+	AssertNoError(err, t)
+	iForged := &Import{
+		Name:    "pq-forged",
+		Subject: "foo.bar",
+		Account: expID,
+		Type:    Stream,
+		Token:   forgedTok,
+	}
+	vr = CreateValidationResults()
+	iForged.ValidateWithResolver(impACBase, expAC.ResolveKey, vr)
+	if !vr.IsBlocking(false) {
+		t.Fatal("expected forged PQ activation to fail ValidateWithResolver")
+	}
+
+	// Imports.ValidateWithResolver works with migrated classical-sub importer (sub = oldImpPub, PublicKey = impPub).
+	oldImpKP := createAccountNKey(t)
+	oldImpPub := publicKey(oldImpKP, t)
+	actOld := NewActivationClaims(oldImpPub)
+	actOld.ImportSubject = "foo.>"
+	actOld.ImportType = Stream
+	actOldTok, err := actOld.Encode(expKP)
+	AssertNoError(err, t)
+	migratedImpAC := NewAccountClaims(oldImpPub)
+	migratedImpAC.PublicKey = impPub
+	imps := Imports{
+		&Import{
+			Name:    "pq-migrated-importer",
+			Subject: "foo.bar",
+			Account: expID,
+			Type:    Stream,
+			Token:   actOldTok,
+		},
+	}
+	vr = CreateValidationResults()
+	imps.ValidateWithResolver(migratedImpAC, expAC.ResolveKey, vr)
+	if !vr.IsEmpty() {
+		t.Fatalf("expected Imports.ValidateWithResolver with immutable classical sub to pass, got: %+v", vr.Issues)
+	}
+
+	// Full PQ public key in Import.Account is rejected by Import.Validate,
+	// while AccountClaims.Encode normalizes it to the canonical ID.
+	iFullPub := &Import{
+		Name:    "pq-full-pub",
+		Subject: "foo.bar",
+		Account: expPub,
+		Type:    Stream,
+	}
+	vr = CreateValidationResults()
+	iFullPub.Validate(impID, vr)
+	if !vr.IsBlocking(false) {
+		t.Fatal("expected full PQ public key in Import.Account to fail Import.Validate")
+	}
+	impAC := NewAccountClaims(impPub)
+	impAC.Imports.Add(iFullPub)
+	_, err = impAC.Encode(impKP)
+	AssertNoError(err, t)
+	AssertEquals(expID, iFullPub.Account, t)
+
+	// Nil Exports/Imports entries rejected on Encode.
+	impACNilImp := NewAccountClaims(impPub)
+	impACNilImp.Imports = Imports{nil}
+	if _, err := impACNilImp.Encode(impKP); err == nil {
+		t.Fatal("expected nil import entry to fail AccountClaims.Encode")
+	}
+	impACNilExp := NewAccountClaims(impPub)
+	impACNilExp.Exports = Exports{nil}
+	if _, err := impACNilExp.Encode(impKP); err == nil {
+		t.Fatal("expected nil export entry to fail AccountClaims.Encode")
+	}
+
+	// Wrong subject in PQ activation must still fail offline validation.
+	i.Subject = "other.bar"
+	vr = CreateValidationResults()
+	i.Validate(impID, vr)
+	if !vr.IsBlocking(false) {
+		t.Fatal("expected subject mismatch in PQ activation to fail validation")
+	}
+
+	// Tampered classical Ed25519 activation must still fail signature verification.
+	edExp := createAccountNKey(t)
+	edImp := createAccountNKey(t)
+	edAct := NewActivationClaims(publicKey(edImp, t))
+	edAct.ImportSubject = "foo.>"
+	edAct.ImportType = Stream
+	edTok, err := edAct.Encode(edExp)
+	AssertNoError(err, t)
+	iEd := &Import{
+		Name:    "ed-stream",
+		Subject: "foo.bar",
+		Account: publicKey(edExp, t),
+		Type:    Stream,
+		Token:   edTok + "A",
+	}
+	vr = CreateValidationResults()
+	iEd.Validate(publicKey(edImp, t), vr)
+	if !vr.IsBlocking(false) {
+		t.Fatal("expected tampered Ed25519 activation token to fail validation")
 	}
 }

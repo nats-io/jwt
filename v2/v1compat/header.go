@@ -17,6 +17,7 @@ package jwt
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -45,6 +46,13 @@ func parseHeaders(s string) (*Header, error) {
 	h, err := decodeString(s)
 	if err != nil {
 		return nil, err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(h, &raw); err != nil {
+		return nil, err
+	}
+	if _, hasCrit := raw["crit"]; hasCrit {
+		return nil, errors.New("critical header parameter \"crit\" is not supported")
 	}
 	header := Header{}
 	if err := json.Unmarshal(h, &header); err != nil {

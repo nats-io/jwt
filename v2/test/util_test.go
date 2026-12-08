@@ -75,7 +75,7 @@ func AssertFalse(condition bool, t *testing.T) {
 }
 
 func createAccountNKey(t *testing.T) nkeys.KeyPair {
-	kp, err := nkeys.CreateAccount()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("error creating account kp", err)
 	}
@@ -83,7 +83,7 @@ func createAccountNKey(t *testing.T) nkeys.KeyPair {
 }
 
 func createOperatorNKey(t *testing.T) nkeys.KeyPair {
-	kp, err := nkeys.CreateOperator()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("error creating operator kp", err)
 	}

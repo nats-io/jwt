@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"testing"
+	"time"
 
 	jwt "github.com/nats-io/jwt/v2/v1compat"
 	"github.com/nats-io/nkeys"
@@ -12,7 +13,7 @@ import (
 
 func TestExample(t *testing.T) {
 	// create an operator key pair (private key)
-	okp, err := nkeys.CreateOperator()
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +27,7 @@ func TestExample(t *testing.T) {
 	oc := jwt.NewOperatorClaims(opk)
 	oc.Name = "O"
 	// add an operator signing key to sign accounts
-	oskp, err := nkeys.CreateOperator()
+	oskp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +47,7 @@ func TestExample(t *testing.T) {
 	}
 
 	// create an account keypair
-	akp, err := nkeys.CreateAccount()
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func TestExample(t *testing.T) {
 	ac := jwt.NewAccountClaims(apk)
 	ac.Name = "A"
 	// create a signing key that we can use for issuing users
-	askp, err := nkeys.CreateAccount()
+	askp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +100,7 @@ func TestExample(t *testing.T) {
 	// because they will be signed by the account. The server will
 	// look up the account get a list of keys the account has and
 	// verify that the user was issued by one of those keys
-	ukp, err := nkeys.CreateUser()
+	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,5 +196,128 @@ func main() {
 `, credsPath)
 	if err := os.WriteFile(path.Join(dir, "main.go"), []byte(connect), 0644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRotationExamples(t *testing.T) {
+	now := time.Now().UTC()
+
+	// Setup: classical Ed25519 operator & account
+	oldOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldOpPub, _ := oldOpKP.PublicKey()
+
+	oldAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldAccPub, _ := oldAccKP.PublicKey()
+
+	curOp := NewOperatorClaims(oldOpPub)
+	curOp.Name = "O"
+	curOp.SystemAccount = oldAccPub
+	currentOpJWT, err := curOp.Encode(oldOpKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origAC := NewAccountClaims(oldAccPub)
+	origAC.Name = "SYS"
+	storedJWT, err := origAC.Encode(oldOpKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Operator rotation example (classical -> PQ)
+	decCurOp, err := DecodeOperatorClaims(currentOpJWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newOpPub, _ := newOpKP.PublicKey()
+	nextOp := NewOperatorClaims(newOpPub)
+	nextOp.Name = decCurOp.Name
+	nextOp.SystemAccount = decCurOp.SystemAccount
+	nextOp.SigningKeys.Add(decCurOp.SubjectPublicKey())
+	nextOpJWT, err := nextOp.Encode(newOpKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opRot := NewOperatorRotationClaims(decCurOp.SubjectPublicKey())
+	opRot.Prev = TokenDigest(currentOpJWT)
+	opRot.OperatorJWT = nextOpJWT
+	opRot.Expires = now.Add(15 * time.Minute).Unix()
+	opRotationJWT, err := opRot.Encode(oldOpKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opClaims, _, err := VerifyOperatorRotation(currentOpJWT, opRotationJWT, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Account rotation example (classical -> PQ, preserving immutable sub)
+	newAccKP, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newAccPub, _ := newAccKP.PublicKey()
+	storedClaims, err := DecodeWithResolver(storedJWT, opClaims.ResolveKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID := storedClaims.(*AccountClaims).AccountID()
+	csr := NewAccountClaims(accountID)
+	csr.PublicKey = newAccPub
+	csrJWT, err := csr.Encode(newAccKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rot := NewAccountRotationClaims(accountID)
+	rot.Audience = opClaims.Subject
+	rot.Prev = TokenDigest(storedJWT)
+	rot.AccountJWT = csrJWT
+	rot.KeepPreviousSigningKey = true
+	rot.Expires = now.Add(15 * time.Minute).Unix()
+	rotationJWT, err := rot.Encode(oldAccKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextAC, _, err := ApplyAccountRotation(storedJWT, rotationJWT, opClaims, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotatedAccountJWT, err := nextAC.Encode(newOpKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decRotated, err := DecodeWithResolver(rotatedAccountJWT, opClaims.ResolveKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotatedAC := decRotated.(*AccountClaims)
+
+	userKP, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userPub, _ := userKP.PublicKey()
+	uc := NewUserClaims(userPub)
+	uc.IssuerAccount = rotatedAC.AccountID()
+	userJWT, err := uc.Encode(newAccKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decUser, err := DecodeWithResolver(userJWT, rotatedAC.ResolveKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rotatedAC.DidSign(decUser) {
+		t.Fatal("rotated account did not sign user")
 	}
 }
