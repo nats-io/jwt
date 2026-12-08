@@ -17,7 +17,6 @@ package jwt
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 )
 
@@ -41,17 +40,6 @@ func loadAccount(data []byte, version int) (*AccountClaims, error) {
 		}
 		return v1a.Migrate()
 	case 2:
-		var legacyCheck struct {
-			Nats struct {
-				Predecessors json.RawMessage `json:"predecessors,omitempty"`
-			} `json:"nats,omitempty"`
-		}
-		if err := json.Unmarshal(data, &legacyCheck); err != nil {
-			return nil, err
-		}
-		if trimmed := string(legacyCheck.Nats.Predecessors); trimmed != "" && trimmed != "null" && trimmed != "[]" {
-			return nil, errors.New("account claims predecessors field is not supported; use off-runtime rotation requests with immutable subject")
-		}
 		var v2a AccountClaims
 		v2a.SigningKeys = make(SigningKeys)
 		if err := json.Unmarshal(data, &v2a); err != nil {

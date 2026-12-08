@@ -647,20 +647,6 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 		Comment:       "Classical Ed25519 account cannot sign a PQ user subject",
 	})
 
-	// Legacy predecessors field embedded in Account JWT is rejected.
-	legacyPredPay := encodeToString([]byte(fmt.Sprintf(
-		`{"jti":"LEGACYPRED","iat":%d,"iss":%q,"sub":%q,"nats":{"public_key":%q,"predecessors":[{"account":%q,"token":"legacy","linked_at":%d}],"type":"account","version":2}}`,
-		now, op44ID, acc44ID, acc44Pub, accEdPub, now,
-	)))
-	legacyPredSig, _ := op44.SignWithContext([]byte(pqHdr+"."+legacyPredPay), nkeys.ContextJWTV2)
-	invalid = append(invalid, jwtInvalidVector{
-		Name:          "legacy-predecessors-in-account",
-		Token:         pqHdr + "." + legacyPredPay + "." + encodeToString(legacyPredSig),
-		IssuerKey:     op44Pub,
-		ExpectedError: "predecessors",
-		Comment:       "Account JWT decode must reject unsupported legacy predecessors field",
-	})
-
 	// AuthorizationRequest with server_id.id != iss.
 	srv44Pub, _ := srv44.PublicKey()
 	otherSrvKP := fromFixedRawSeed(t, nkeys.PrefixByteServer, nkeys.AlgMLDSA44, "3132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50")
