@@ -568,9 +568,6 @@ func (e *parsedEnvelope) checkClaimBindings() error {
 	checkSubjectBinding := func(sub, pub string, prefix nkeys.PrefixByte) error {
 		subAlg := nkeys.Algorithm(sub)
 		if subAlg.IsPostQuantum() {
-			if !issuerIsPQ {
-				return fmt.Errorf("%w: classical issuer cannot sign post-quantum subject", ErrAlgorithmMismatch)
-			}
 			if err := validateSubjectPublicKey(sub, pub, prefix); err != nil {
 				return err
 			}
@@ -580,6 +577,13 @@ func (e *parsedEnvelope) checkClaimBindings() error {
 			}
 		}
 		return nil
+	}
+
+	switch e.claim.(type) {
+	case *OperatorClaims, *AccountClaims, *UserClaims:
+		if err := checkAlgorithmBindings(e.claim, e.headerAlg); err != nil {
+			return err
+		}
 	}
 
 	switch c := e.claim.(type) {
@@ -602,10 +606,6 @@ func (e *parsedEnvelope) checkClaimBindings() error {
 		if err := validateAccountPublicKey(c.Subject, c.PublicKey); err != nil {
 			return err
 		}
-		hasPQPrincipal := nkeys.Algorithm(c.Subject).IsPostQuantum() || nkeys.Algorithm(c.PublicKey).IsPostQuantum()
-		if hasPQPrincipal && !issuerIsPQ {
-			return fmt.Errorf("%w: classical issuer cannot sign post-quantum account", ErrAlgorithmMismatch)
-		}
 		principalID := c.PrincipalID()
 		for k, scope := range c.SigningKeys {
 			if scope != nil && scope.SigningKey() != k {
@@ -614,13 +614,8 @@ func (e *parsedEnvelope) checkClaimBindings() error {
 			if principalID != "" && (k == principalID || nkeys.MatchPublicKeyToID(k, principalID) == nil) {
 				return fmt.Errorf("account principal key %q cannot also be listed in signing_keys", principalID)
 			}
-			if nkeys.Algorithm(k).IsPostQuantum() {
-				if !issuerIsPQ {
-					return fmt.Errorf("%w: classical issuer cannot sign account with post-quantum signing keys", ErrAlgorithmMismatch)
-				}
-				if !nkeys.IsValidPublicAccountKey(k) {
-					return fmt.Errorf("%q is not a valid account public signing key", k)
-				}
+			if nkeys.Algorithm(k).IsPostQuantum() && !nkeys.IsValidPublicAccountKey(k) {
+				return fmt.Errorf("%q is not a valid account public signing key", k)
 			}
 		}
 	case *UserClaims:

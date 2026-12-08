@@ -416,9 +416,10 @@ func (a *AccountClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string,
 	if err := validateAccountPublicKey(a.Subject, a.PublicKey); err != nil {
 		return "", err
 	}
-	hasPQPrincipal := nkeys.Algorithm(a.Subject).IsPostQuantum() || nkeys.Algorithm(a.PublicKey).IsPostQuantum()
-	if pair != nil && hasPQPrincipal && !pair.Algorithm().IsPostQuantum() {
-		return "", fmt.Errorf("%w: classical issuer cannot sign post-quantum account", ErrAlgorithmMismatch)
+	if pair != nil {
+		if err := checkAlgorithmBindings(a, pair.Algorithm()); err != nil {
+			return "", err
+		}
 	}
 	principalID := a.PrincipalID()
 	for k, scope := range a.SigningKeys {
@@ -428,13 +429,8 @@ func (a *AccountClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string,
 		if principalID != "" && (k == principalID || nkeys.MatchPublicKeyToID(k, principalID) == nil) {
 			return "", fmt.Errorf("account principal key %q cannot also be listed in signing_keys", principalID)
 		}
-		if nkeys.Algorithm(k).IsPostQuantum() {
-			if !nkeys.IsValidPublicAccountKey(k) {
-				return "", fmt.Errorf("%q is not a valid account signing key", k)
-			}
-			if pair != nil && !pair.Algorithm().IsPostQuantum() {
-				return "", fmt.Errorf("%w: classical issuer cannot sign account with post-quantum signing keys", ErrAlgorithmMismatch)
-			}
+		if nkeys.Algorithm(k).IsPostQuantum() && !nkeys.IsValidPublicAccountKey(k) {
+			return "", fmt.Errorf("%q is not a valid account signing key", k)
 		}
 	}
 	for _, ex := range a.Exports {
@@ -495,22 +491,16 @@ func (a *AccountClaims) Validate(vr *ValidationResults) {
 		if err := validateAccountPublicKey(a.Subject, a.PublicKey); err != nil {
 			vr.AddError("%s", err.Error())
 		}
-		hasPQPrincipal := nkeys.Algorithm(a.Subject).IsPostQuantum() || nkeys.Algorithm(a.PublicKey).IsPostQuantum()
-		if hasPQPrincipal && a.Issuer != "" && !nkeys.Algorithm(a.Issuer).IsPostQuantum() {
-			vr.AddError("classical issuer cannot sign post-quantum account")
+		if a.Issuer != "" {
+			if issue := algorithmBindingIssue(a, nkeys.Algorithm(a.Issuer)); issue != "" {
+				vr.AddError("%s", issue)
+			}
 		}
 		principalID := a.PrincipalID()
-		hasPQSK := false
 		for sk := range a.SigningKeys {
 			if principalID != "" && (sk == principalID || nkeys.MatchPublicKeyToID(sk, principalID) == nil) {
 				vr.AddError("account principal key %q cannot also be listed in signing_keys", principalID)
 			}
-			if nkeys.Algorithm(sk).IsPostQuantum() {
-				hasPQSK = true
-			}
-		}
-		if hasPQSK && a.Issuer != "" && !nkeys.Algorithm(a.Issuer).IsPostQuantum() {
-			vr.AddError("classical issuer cannot sign account with post-quantum signing keys")
 		}
 	}
 
