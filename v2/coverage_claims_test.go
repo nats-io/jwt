@@ -518,7 +518,7 @@ func TestExportsImportsSigningKeysTypesUserCoverage(t *testing.T) {
 	AssertTrue(expsValid.HasExportContainingSubject("foo.bar"), t)
 	AssertFalse(expsValid.HasExportContainingSubject("baz.bar"), t)
 
-	// Imports edge cases: nil import, nil in slice, ValidateWithResolver with predecessors, non-activation tokens, type mismatch, service To
+	// Imports edge cases: nil import, nil in slice, ValidateWithResolver, non-activation tokens, type mismatch, service To
 	var nilImp *Import
 	vr = CreateValidationResults()
 	nilImp.Validate(accPub, vr)
@@ -559,7 +559,7 @@ func TestExportsImportsSigningKeysTypesUserCoverage(t *testing.T) {
 	impNonActPQ.Validate(pqAccID, vr)
 	AssertTrue(vr.IsBlocking(false), t)
 
-	// Activation token with type mismatch and service To subject check + predecessor matching
+	// Activation token with type mismatch and service To subject check
 	otherAccKP := createAccountNKey(t)
 	otherAccPub := publicKey(otherAccKP, t)
 	act := NewActivationClaims(accPub)

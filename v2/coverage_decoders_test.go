@@ -525,7 +525,7 @@ func TestCheckClaimBindingsCoverage(t *testing.T) {
 	_, err = ParseUnverified(tok)
 	AssertError(err, t)
 
-	// Legacy predecessors field on AccountClaims is explicitly rejected by loadAccount
+	// Unknown fields on AccountClaims, including the draft-era predecessors, are ignored
 	tok = buildRawV2Token(t, AlgorithmMLDSA44, pqOpKP, map[string]interface{}{
 		"sub": pqAccID, "iss": pqOpID,
 		"nats": map[string]interface{}{
@@ -534,7 +534,7 @@ func TestCheckClaimBindingsCoverage(t *testing.T) {
 		},
 	})
 	_, err = ParseUnverified(tok)
-	AssertError(err, t)
+	AssertNoError(err, t)
 
 	// Principal key listed in signing_keys rejected by checkClaimBindings
 	tok = buildRawV2Token(t, AlgorithmMLDSA44, pqOpKP, map[string]interface{}{
