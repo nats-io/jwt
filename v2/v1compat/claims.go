@@ -220,6 +220,9 @@ func (c *ClaimsData) Verify(payload string, sig []byte) bool {
 	if nkeys.Algorithm(c.Issuer) != nkeys.AlgEd25519 {
 		return false
 	}
+	if nkeys.Algorithm(c.Subject).IsPostQuantum() {
+		return false
+	}
 	// decode the public key
 	kp, err := nkeys.FromPublicKey(c.Issuer)
 	if err != nil {

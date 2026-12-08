@@ -132,7 +132,7 @@ func (i *Import) validateForAccountID(acctID string, resolve KeyResolver, vr *Va
 				vr.AddError("import %q contains an invalid activation token", i.Subject)
 			}
 		} else {
-			verified, verr := ut.Verify(nil)
+			verified, verr := ut.Verify(nil, opts...)
 			if verr == nil {
 				if a, ok := verified.(*ActivationClaims); ok {
 					act = a

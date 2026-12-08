@@ -1129,6 +1129,49 @@ func TestReviewerAuditRegressions(t *testing.T) {
 		now.Unix(), expUnix, opEdPub, opEdPub, validPrev), opEd)
 	_, err = DecodeRotationClaims(rawOpKeepPrev)
 	AssertError(err, t)
+
+	// 7. Monotonic iat floor from ApplyAccountRotation is preserved after a transient
+	//    external-signer failure so a same-second retry still encodes iat > stored.IssuedAt.
+	origAC := NewAccountClaims(accOldPub)
+	origAC.Name = "RETRY-IAT"
+	origTok, err := origAC.Encode(opEd)
+	AssertNoError(err, t)
+	origDec, err := DecodeAccountClaims(origTok)
+	AssertNoError(err, t)
+
+	opRetry := NewOperatorClaims(opPQPub)
+	opRetry.Name = "OP-RETRY"
+	opRetry.SigningKeys.Add(opEdPub)
+	_, err = opRetry.Encode(opPQ)
+	AssertNoError(err, t)
+
+	csrRetry := NewAccountClaims(accOldPub)
+	csrRetry.PublicKey = accP1Pub
+	csrRetryTok, err := csrRetry.Encode(accP1)
+	AssertNoError(err, t)
+
+	rotRetry := NewAccountRotationClaims(accOldPub)
+	rotRetry.Audience = opPQID
+	rotRetry.Prev = TokenDigest(origTok)
+	rotRetry.AccountJWT = csrRetryTok
+	rotRetry.Expires = now.Add(10 * time.Minute).Unix()
+	rotRetryTok, err := rotRetry.Encode(accOld)
+	AssertNoError(err, t)
+
+	nextAC, _, err := ApplyAccountRotation(origTok, rotRetryTok, opRetry, now)
+	AssertNoError(err, t)
+	// First attempt fails with transient external signer error.
+	_, err = nextAC.EncodeWithSigner(opPQ, func(pub string, data []byte) ([]byte, error) {
+		return nil, fmt.Errorf("transient HSM timeout")
+	})
+	AssertError(err, t)
+	// Immediate same-second retry must still honor nextAC.minIssuedAt (> origDec.IssuedAt).
+	retriedTok, err := nextAC.Encode(opPQ)
+	AssertNoError(err, t)
+	retriedClaims, err := DecodeWithResolver(retriedTok, opRetry.ResolveKey)
+	AssertNoError(err, t)
+	retriedDec := retriedClaims.(*AccountClaims)
+	AssertTrue(retriedDec.IssuedAt > origDec.IssuedAt, t)
 }
 
 func createTestUser(t *testing.T) nkeys.KeyPair {

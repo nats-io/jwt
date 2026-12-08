@@ -687,6 +687,34 @@ func TestPQImportOfflineValidation(t *testing.T) {
 		t.Fatal("expected ValidateWithResolver to reject ML-DSA-44 activation under ML-DSA-87-only policy")
 	}
 
+	// ValidateWithResolver with nil resolver MUST still enforce WithAllowedAlgorithms
+	// before falling back to the unverified-PQ warning (blocking both disallowed PQ and Ed25519).
+	vr = CreateValidationResults()
+	i.ValidateWithResolver(impACBase, nil, vr, WithAllowedAlgorithms(AlgorithmMLDSA87))
+	if !vr.IsBlocking(false) {
+		t.Fatalf("expected nil-resolver ValidateWithResolver to block disallowed PQ activation, got: %+v", vr.Issues)
+	}
+	edExpAllow := createAccountNKey(t)
+	edImpAllow := createAccountNKey(t)
+	edImpACAllow := NewAccountClaims(publicKey(edImpAllow, t))
+	edActAllow := NewActivationClaims(publicKey(edImpAllow, t))
+	edActAllow.ImportSubject = "foo.>"
+	edActAllow.ImportType = Stream
+	edTokAllow, err := edActAllow.Encode(edExpAllow)
+	AssertNoError(err, t)
+	iEdAllow := &Import{
+		Name:    "ed-disallowed",
+		Subject: "foo.bar",
+		Account: publicKey(edExpAllow, t),
+		Type:    Stream,
+		Token:   edTokAllow,
+	}
+	vr = CreateValidationResults()
+	iEdAllow.ValidateWithResolver(edImpACAllow, nil, vr, WithAllowedAlgorithms(AlgorithmMLDSA44))
+	if !vr.IsBlocking(false) {
+		t.Fatalf("expected nil-resolver ValidateWithResolver to block Ed25519 activation under ML-DSA-only policy, got: %+v", vr.Issues)
+	}
+
 	// ValidateWithResolver rejects a forged PQ activation signed by a different key.
 	otherKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)

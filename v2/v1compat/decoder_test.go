@@ -437,6 +437,39 @@ func TestV1CompatRejectsPostQuantumKeys(t *testing.T) {
 		t.Fatal("expected v1compat Verify to reject ML-DSA key")
 	}
 
+	// Manually signed v1 user JWT with Ed25519 issuer and PQ subject (both full key and ID)
+	// must be rejected by Verify and DecodeUserClaims.
+	edPub := publicKey(edKP, t)
+	pqUserKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqUserPub, err := pqUserKP.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqUserID, err := pqUserKP.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pqSub := range []string{pqUserPub, pqUserID} {
+		hdr := encodeToString([]byte(`{"typ":"jwt","alg":"ed25519"}`))
+		pay := encodeToString([]byte(fmt.Sprintf(`{"jti":"J1","iat":1,"iss":%q,"sub":%q,"type":"user","nats":{}}`, edPub, pqSub)))
+		edSig, serr := edKP.Sign([]byte(pay))
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		crafted := fmt.Sprintf("%s.%s.%s", hdr, pay, encodeToString(edSig))
+		if _, derr := DecodeUserClaims(crafted); derr == nil {
+			t.Fatalf("expected v1compat DecodeUserClaims to reject Ed25519-signed token with PQ subject %q", pqSub)
+		}
+		uc := NewUserClaims(pqSub)
+		uc.Issuer = edPub
+		if uc.Verify(pay, edSig) {
+			t.Fatalf("expected v1compat Verify to reject PQ subject %q", pqSub)
+		}
+	}
+
 	// Reject crit header parameter in v1compat.
 	critHdr := encodeToString([]byte(`{"typ":"jwt","alg":"ed25519","crit":["exp"]}`))
 	if _, err := parseHeaders(critHdr); err == nil {

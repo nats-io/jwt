@@ -201,7 +201,6 @@ func (c *ClaimsData) doEncode(header *Header, kp nkeys.KeyPair, claim Claims, fn
 		if ac.minIssuedAt > c.IssuedAt {
 			c.IssuedAt = ac.minIssuedAt
 		}
-		ac.minIssuedAt = 0
 	}
 	c.ID = "" // to create a repeatable hash
 	c.ID, err = c.hash()
