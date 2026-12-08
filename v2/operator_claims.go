@@ -266,8 +266,10 @@ func (oc *OperatorClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (strin
 		return "", err
 	}
 	subIsPQ := nkeys.Algorithm(oc.Subject).IsPostQuantum()
-	if pair != nil && subIsPQ && !pair.Algorithm().IsPostQuantum() {
-		return "", fmt.Errorf("%w: classical issuer cannot sign post-quantum operator", ErrAlgorithmMismatch)
+	if pair != nil {
+		if err := checkAlgorithmBindings(oc, pair.Algorithm()); err != nil {
+			return "", err
+		}
 	}
 	for _, sk := range oc.SigningKeys {
 		if nkeys.Algorithm(sk).IsPostQuantum() {
@@ -325,8 +327,10 @@ func (oc *OperatorClaims) Validate(vr *ValidationResults) {
 			vr.AddError("%s", err.Error())
 		}
 		subIsPQ := nkeys.Algorithm(oc.Subject).IsPostQuantum()
-		if subIsPQ && oc.Issuer != "" && !nkeys.Algorithm(oc.Issuer).IsPostQuantum() {
-			vr.AddError("classical issuer cannot sign post-quantum operator")
+		if oc.Issuer != "" {
+			if issue := algorithmBindingIssue(oc, nkeys.Algorithm(oc.Issuer)); issue != "" {
+				vr.AddError("%s", issue)
+			}
 		}
 		if !subIsPQ {
 			for _, sk := range oc.SigningKeys {

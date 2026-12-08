@@ -17,7 +17,6 @@ package jwt
 
 import (
 	"errors"
-	"fmt"
 	"reflect"
 
 	"github.com/nats-io/nkeys"
@@ -115,8 +114,10 @@ func (u *UserClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, er
 	if err := validateSubjectPublicKey(u.Subject, u.PublicKey, nkeys.PrefixByteUser); err != nil {
 		return "", err
 	}
-	if pair != nil && nkeys.Algorithm(u.Subject).IsPostQuantum() && !pair.Algorithm().IsPostQuantum() {
-		return "", fmt.Errorf("%w: classical issuer cannot sign post-quantum user", ErrAlgorithmMismatch)
+	if pair != nil {
+		if err := checkAlgorithmBindings(u, pair.Algorithm()); err != nil {
+			return "", err
+		}
 	}
 	if u.IssuerAccount != "" {
 		u.IssuerAccount = normalizeIDIfPublicKey(u.IssuerAccount, nkeys.PrefixByteAccount)
@@ -162,8 +163,10 @@ func (u *UserClaims) Validate(vr *ValidationResults) {
 		if err := validateSubjectPublicKey(u.Subject, u.PublicKey, nkeys.PrefixByteUser); err != nil {
 			vr.AddError("%s", err.Error())
 		}
-		if nkeys.Algorithm(u.Subject).IsPostQuantum() && u.Issuer != "" && !nkeys.Algorithm(u.Issuer).IsPostQuantum() {
-			vr.AddError("classical issuer cannot sign post-quantum user")
+		if u.Issuer != "" {
+			if issue := algorithmBindingIssue(u, nkeys.Algorithm(u.Issuer)); issue != "" {
+				vr.AddError("%s", issue)
+			}
 		}
 	}
 	if u.IssuerAccount != "" && !nkeys.IsValidAccountID(u.IssuerAccount) {
