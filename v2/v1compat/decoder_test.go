@@ -482,3 +482,68 @@ func TestV1CompatRejectsPostQuantumKeys(t *testing.T) {
 		t.Fatal("expected v1compat DecodeGeneric to reject oversized token")
 	}
 }
+
+// TestV1CompatAlgorithmTable checks the v1 algorithm rules against every
+// algorithm nkeys can sign with: only Ed25519 may sign or be the subject of a
+// v1 token, for Encode, Verify and Decode alike.
+func TestV1CompatAlgorithmTable(t *testing.T) {
+	edKP := createAccountNKey(t)
+	edPub := publicKey(edKP, t)
+	for _, alg := range nkeys.SignatureAlgorithms() {
+		want := alg == nkeys.AlgEd25519
+
+		// as issuer
+		kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub := publicKey(kp, t)
+		if v1Issuer(alg) != want {
+			t.Fatalf("%v: v1Issuer = %v, want %v", alg, !want, want)
+		}
+		_, err = NewGenericClaims(edPub).Encode(kp)
+		if (err == nil) != want {
+			t.Fatalf("%v: Encode as issuer err = %v, want ok=%v", alg, err, want)
+		}
+		hdr := encodeToString([]byte(`{"typ":"jwt","alg":"ed25519"}`))
+		pay := encodeToString([]byte(fmt.Sprintf(`{"jti":"J1","iat":1,"iss":%q,"sub":%q,"type":"user","nats":{}}`, pub, edPub)))
+		sig, err := kp.Sign([]byte(pay))
+		if err != nil {
+			t.Fatal(err)
+		}
+		uc := NewUserClaims(edPub)
+		uc.Issuer = pub
+		if uc.Verify(pay, sig) != want {
+			t.Fatalf("%v: Verify as issuer = %v, want %v", alg, !want, want)
+		}
+		if _, err := DecodeUserClaims(fmt.Sprintf("%s.%s.%s", hdr, pay, encodeToString(sig))); (err == nil) != want {
+			t.Fatalf("%v: DecodeUserClaims as issuer err = %v, want ok=%v", alg, err, want)
+		}
+
+		// as subject, with an Ed25519 issuer
+		ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		upub := publicKey(ukp, t)
+		if v1Subject(upub) != want {
+			t.Fatalf("%v: v1Subject = %v, want %v", alg, !want, want)
+		}
+		if _, err := NewUserClaims(upub).Encode(edKP); (err == nil) != want {
+			t.Fatalf("%v: Encode as subject err = %v, want ok=%v", alg, err, want)
+		}
+		pay = encodeToString([]byte(fmt.Sprintf(`{"jti":"J1","iat":1,"iss":%q,"sub":%q,"type":"user","nats":{}}`, edPub, upub)))
+		sig, err = edKP.Sign([]byte(pay))
+		if err != nil {
+			t.Fatal(err)
+		}
+		uc = NewUserClaims(upub)
+		uc.Issuer = edPub
+		if uc.Verify(pay, sig) != want {
+			t.Fatalf("%v: Verify as subject = %v, want %v", alg, !want, want)
+		}
+		if _, err := DecodeUserClaims(fmt.Sprintf("%s.%s.%s", hdr, pay, encodeToString(sig))); (err == nil) != want {
+			t.Fatalf("%v: DecodeUserClaims as subject err = %v, want ok=%v", alg, err, want)
+		}
+	}
+}
