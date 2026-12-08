@@ -205,9 +205,7 @@ func (a *Account) HasExternalAuthorization() bool {
 // EnableExternalAuthorization helper function to setup external authorization.
 // Full user public keys are normalized to canonical user IDs.
 func (a *Account) EnableExternalAuthorization(users ...string) {
-	for _, u := range users {
-		a.Authorization.AuthUsers.Add(normalizeIDIfPublicKey(u, nkeys.PrefixByteUser))
-	}
+	a.Authorization.AddAuthUsers(users...)
 }
 
 func (ac *ExternalAuthorization) Validate(vr *ValidationResults) {
@@ -399,7 +397,7 @@ func (a *AccountClaims) Encode(pair nkeys.KeyPair) (string, error) {
 }
 
 func (a *AccountClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
-	a.Subject, a.PublicKey = normalizeSubjectKey(a.Subject, a.PublicKey)
+	a.Normalize()
 	if !nkeys.IsValidAccountID(a.Subject) {
 		return "", errors.New("expected subject to be account public key")
 	}
@@ -409,9 +407,6 @@ func (a *AccountClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string,
 				a.PublicKey = pub
 			}
 		}
-	}
-	if !nkeys.Algorithm(a.Subject).IsPostQuantum() && a.PublicKey == a.Subject {
-		a.PublicKey = ""
 	}
 	if err := validateAccountPublicKey(a.Subject, a.PublicKey); err != nil {
 		return "", err
@@ -441,17 +436,6 @@ func (a *AccountClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string,
 	for _, im := range a.Imports {
 		if im == nil {
 			return "", errors.New("null import is not allowed")
-		}
-		if im.Account != "" {
-			im.Account = normalizeIDIfPublicKey(im.Account, nkeys.PrefixByteAccount)
-		}
-	}
-	for idx, u := range a.Authorization.AuthUsers {
-		a.Authorization.AuthUsers[idx] = normalizeIDIfPublicKey(u, nkeys.PrefixByteUser)
-	}
-	for idx, acc := range a.Authorization.AllowedAccounts {
-		if acc != AnyAccount {
-			a.Authorization.AllowedAccounts[idx] = normalizeIDIfPublicKey(acc, nkeys.PrefixByteAccount)
 		}
 	}
 	sort.Sort(a.Exports)

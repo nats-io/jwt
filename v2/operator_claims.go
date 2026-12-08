@@ -248,7 +248,7 @@ func (oc *OperatorClaims) Encode(pair nkeys.KeyPair) (string, error) {
 }
 
 func (oc *OperatorClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
-	oc.Subject, oc.PublicKey = normalizeSubjectKey(oc.Subject, oc.PublicKey)
+	oc.Normalize()
 	if !nkeys.IsValidOperatorID(oc.Subject) {
 		return "", errors.New("expected subject to be an operator public key")
 	}
@@ -258,9 +258,6 @@ func (oc *OperatorClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (strin
 				oc.PublicKey = pub
 			}
 		}
-	}
-	if !nkeys.Algorithm(oc.Subject).IsPostQuantum() && oc.PublicKey == oc.Subject {
-		oc.PublicKey = ""
 	}
 	if err := validateSubjectPublicKey(oc.Subject, oc.PublicKey, nkeys.PrefixByteOperator); err != nil {
 		return "", err
@@ -280,9 +277,6 @@ func (oc *OperatorClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (strin
 				return "", fmt.Errorf("%s is not an operator public key", sk)
 			}
 		}
-	}
-	if oc.SystemAccount != "" {
-		oc.SystemAccount = normalizeIDIfPublicKey(oc.SystemAccount, nkeys.PrefixByteAccount)
 	}
 	err := oc.validateAccountServerURL()
 	if err != nil {

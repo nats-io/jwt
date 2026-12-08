@@ -104,12 +104,9 @@ func (u *UserClaims) Encode(pair nkeys.KeyPair) (string, error) {
 }
 
 func (u *UserClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
-	u.Subject, u.PublicKey = normalizeSubjectKey(u.Subject, u.PublicKey)
+	u.Normalize()
 	if !nkeys.IsValidUserID(u.Subject) {
 		return "", errors.New("expected subject to be user public key")
-	}
-	if !nkeys.Algorithm(u.Subject).IsPostQuantum() && u.PublicKey == u.Subject {
-		u.PublicKey = ""
 	}
 	if err := validateSubjectPublicKey(u.Subject, u.PublicKey, nkeys.PrefixByteUser); err != nil {
 		return "", err
@@ -118,9 +115,6 @@ func (u *UserClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, er
 		if err := checkAlgorithmBindings(u, pair.Algorithm()); err != nil {
 			return "", err
 		}
-	}
-	if u.IssuerAccount != "" {
-		u.IssuerAccount = normalizeIDIfPublicKey(u.IssuerAccount, nkeys.PrefixByteAccount)
 	}
 	u.Type = UserClaim
 	return u.ClaimsData.encode(pair, u, fn)

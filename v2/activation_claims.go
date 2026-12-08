@@ -77,12 +77,9 @@ func (a *ActivationClaims) Encode(pair nkeys.KeyPair) (string, error) {
 }
 
 func (a *ActivationClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
-	a.ClaimsData.Subject = normalizeIDIfPublicKey(a.ClaimsData.Subject, nkeys.PrefixByteAccount)
+	a.Normalize()
 	if !nkeys.IsValidAccountID(a.ClaimsData.Subject) {
 		return "", errors.New("expected subject to be an account")
-	}
-	if a.IssuerAccount != "" {
-		a.IssuerAccount = normalizeIDIfPublicKey(a.IssuerAccount, nkeys.PrefixByteAccount)
 	}
 	a.Type = ActivationClaim
 	return a.ClaimsData.encode(pair, a, fn)
