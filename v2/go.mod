@@ -2,7 +2,7 @@ module github.com/nats-io/jwt/v2
 
 go 1.27.0
 
-require github.com/nats-io/nkeys v0.4.19-0.20261205143250-03ad4d12de88
+require github.com/nats-io/nkeys v0.4.19-0.20261208071932-805a40c6a293
 
 retract (
 	v2.7.1 // contains retractions only

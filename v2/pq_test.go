@@ -218,7 +218,7 @@ func TestRFC9964StandaloneCryptoMLDSAVerification(t *testing.T) {
 			params := mldsaParamsForAlg(t, alg)
 			expectedJoseAlg := joseAlgForNKeyAlg(t, alg)
 
-			// Direction 1: jwt/v2 encodes -> raw Go crypto/mldsa verifies directly (empty context "").
+			// Direction 1: jwt/v2 encodes -> raw Go crypto/mldsa verifies with ContextJWTV2 (and rejects empty context).
 			opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
 			AssertNoError(err, t)
 			opPub, err := opKP.PublicKey()
@@ -244,11 +244,14 @@ func TestRFC9964StandaloneCryptoMLDSAVerification(t *testing.T) {
 			AssertNoError(err, t)
 
 			signingInput := []byte(chunks[0] + "." + chunks[1])
-			if err := mldsa.Verify(stdPK, signingInput, rawSig, nil); err != nil {
-				t.Fatalf("standalone RFC 9964 crypto/mldsa.Verify failed for %s: %v", expectedJoseAlg, err)
+			if err := mldsa.Verify(stdPK, signingInput, rawSig, &mldsa.Options{Context: nkeys.ContextJWTV2}); err != nil {
+				t.Fatalf("standalone crypto/mldsa.Verify(ContextJWTV2) failed for %s: %v", expectedJoseAlg, err)
+			}
+			if err := mldsa.Verify(stdPK, signingInput, rawSig, nil); err == nil {
+				t.Fatalf("expected standalone crypto/mldsa.Verify with empty context to fail for %s", expectedJoseAlg)
 			}
 
-			// Direction 2: raw Go crypto/mldsa signs -> jwt/v2 decodes and verifies.
+			// Direction 2: raw Go crypto/mldsa signs with ContextJWTV2 -> jwt/v2 decodes and verifies.
 			stdSK, err := mldsa.GenerateKey(params)
 			AssertNoError(err, t)
 			rawPub2 := stdSK.PublicKey().Bytes()
@@ -264,7 +267,7 @@ func TestRFC9964StandaloneCryptoMLDSAVerification(t *testing.T) {
 				accID2, accID2, accPub2,
 			)
 			pay2 := base64.RawURLEncoding.EncodeToString([]byte(payloadJSON))
-			sig2, err := stdSK.Sign(nil, []byte(hdr2+"."+pay2), nil)
+			sig2, err := stdSK.Sign(nil, []byte(hdr2+"."+pay2), &mldsa.Options{Context: nkeys.ContextJWTV2})
 			AssertNoError(err, t)
 			rawTok2 := hdr2 + "." + pay2 + "." + base64.RawURLEncoding.EncodeToString(sig2)
 
@@ -278,10 +281,11 @@ func TestRFC9964StandaloneCryptoMLDSAVerification(t *testing.T) {
 
 // Cross-language RFC 9964 & NATS PQ JWT test vector definitions.
 type jwtVectorFile struct {
-	Version     string             `json:"version"`
-	Description string             `json:"description"`
-	Valid       []jwtValidVector   `json:"valid"`
-	Invalid     []jwtInvalidVector `json:"invalid"`
+	Version      string             `json:"version"`
+	Description  string             `json:"description"`
+	MLDSAContext string             `json:"mldsa_context"`
+	Valid        []jwtValidVector   `json:"valid"`
+	Invalid      []jwtInvalidVector `json:"invalid"`
 }
 
 type jwtValidVector struct {
@@ -522,11 +526,21 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 
 	// Negative / invalid vectors.
 	var invalid []jwtInvalidVector
+	ocParts := strings.Split(oc44Tok, ".")
+
+	// Empty-context ML-DSA signature (oracle/cross-domain misuse) must be rejected.
+	emptyCtxSig, _ := op44.Sign([]byte(ocParts[0] + "." + ocParts[1]))
+	invalid = append(invalid, jwtInvalidVector{
+		Name:          "mldsa44-empty-context-rejected",
+		Token:         ocParts[0] + "." + ocParts[1] + "." + encodeToString(emptyCtxSig),
+		IssuerKey:     op44Pub,
+		ExpectedError: "signature verification",
+		Comment:       "ML-DSA JWT signed with empty context instead of ContextJWTV2 must fail verification",
+	})
 
 	// Lowercase ml-dsa-44 header.
-	ocParts := strings.Split(oc44Tok, ".")
 	lowerHdr := encodeToString([]byte(`{"typ":"JWT","alg":"ml-dsa-44"}`))
-	lowerSig, _ := op44.Sign([]byte(lowerHdr + "." + ocParts[1]))
+	lowerSig, _ := op44.SignWithContext([]byte(lowerHdr+"."+ocParts[1]), nkeys.ContextJWTV2)
 	invalid = append(invalid, jwtInvalidVector{
 		Name:          "lowercase-mldsa44-header",
 		Token:         lowerHdr + "." + ocParts[1] + "." + encodeToString(lowerSig),
@@ -536,7 +550,7 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 
 	// Unsupported crit header.
 	critHdr := encodeToString([]byte(`{"typ":"JWT","alg":"ML-DSA-44","crit":["exp"]}`))
-	critSig, _ := op44.Sign([]byte(critHdr + "." + ocParts[1]))
+	critSig, _ := op44.SignWithContext([]byte(critHdr+"."+ocParts[1]), nkeys.ContextJWTV2)
 	invalid = append(invalid, jwtInvalidVector{
 		Name:          "unsupported-crit-header",
 		Token:         critHdr + "." + ocParts[1] + "." + encodeToString(critSig),
@@ -546,7 +560,7 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 
 	// Unsupported b64=false header (RFC 7797).
 	b64Hdr := encodeToString([]byte(`{"typ":"JWT","alg":"ML-DSA-44","b64":false}`))
-	b64Sig, _ := op44.Sign([]byte(b64Hdr + "." + ocParts[1]))
+	b64Sig, _ := op44.SignWithContext([]byte(b64Hdr+"."+ocParts[1]), nkeys.ContextJWTV2)
 	invalid = append(invalid, jwtInvalidVector{
 		Name:          "unsupported-b64-false-header",
 		Token:         b64Hdr + "." + ocParts[1] + "." + encodeToString(b64Sig),
@@ -587,7 +601,7 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 
 	// Cross-parameter mismatch: ML-DSA-65 header with ML-DSA-44 issuer key.
 	hdr65 := encodeToString([]byte(`{"typ":"JWT","alg":"ML-DSA-65"}`))
-	crossParamSig, _ := op65.Sign([]byte(hdr65 + "." + ocParts[1]))
+	crossParamSig, _ := op65.SignWithContext([]byte(hdr65+"."+ocParts[1]), nkeys.ContextJWTV2)
 	invalid = append(invalid, jwtInvalidVector{
 		Name:          "cross-parameter-mldsa65-header-mldsa44-issuer",
 		Token:         hdr65 + "." + ocParts[1] + "." + encodeToString(crossParamSig),
@@ -598,7 +612,7 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 
 	// Algorithm confusion: ed25519-nkey header with ML-DSA-44 issuer ID.
 	edHdr := encodeToString([]byte(`{"typ":"JWT","alg":"ed25519-nkey"}`))
-	edConfSig, _ := op44.Sign([]byte(edHdr + "." + ocParts[1]))
+	edConfSig, _ := op44.SignWithContext([]byte(edHdr+"."+ocParts[1]), nkeys.ContextJWTV2)
 	invalid = append(invalid, jwtInvalidVector{
 		Name:          "alg-confusion-ed25519-header-mldsa-issuer",
 		Token:         edHdr + "." + ocParts[1] + "." + encodeToString(edConfSig),
@@ -612,7 +626,7 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 		`{"jti":"BAD","iat":%d,"iss":%q,"sub":%q,"nats":{"public_key":%q,"type":"operator","version":2}}`,
 		now, op44ID, op44ID, op65Pub,
 	)))
-	unboundSig, _ := op44.Sign([]byte(pqHdr + "." + unboundPay))
+	unboundSig, _ := op44.SignWithContext([]byte(pqHdr+"."+unboundPay), nkeys.ContextJWTV2)
 	invalid = append(invalid, jwtInvalidVector{
 		Name:          "unbound-subject-public-key",
 		Token:         pqHdr + "." + unboundPay + "." + encodeToString(unboundSig),
@@ -638,7 +652,7 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 		`{"jti":"LEGACYPRED","iat":%d,"iss":%q,"sub":%q,"nats":{"public_key":%q,"predecessors":[{"account":%q,"token":"legacy","linked_at":%d}],"type":"account","version":2}}`,
 		now, op44ID, acc44ID, acc44Pub, accEdPub, now,
 	)))
-	legacyPredSig, _ := op44.Sign([]byte(pqHdr + "." + legacyPredPay))
+	legacyPredSig, _ := op44.SignWithContext([]byte(pqHdr+"."+legacyPredPay), nkeys.ContextJWTV2)
 	invalid = append(invalid, jwtInvalidVector{
 		Name:          "legacy-predecessors-in-account",
 		Token:         pqHdr + "." + legacyPredPay + "." + encodeToString(legacyPredSig),
@@ -655,7 +669,7 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 		`{"jti":"BADREQ","iat":%d,"iss":%q,"sub":%q,"nats":{"server_id":{"id":%q,"public_key":%q},"type":"authorization_request","version":2}}`,
 		now, otherSrvID, acc44ID, srv44ID, srv44Pub,
 	)))
-	badAuthReqSig, _ := srv44.Sign([]byte(pqHdr + "." + badAuthReqPay))
+	badAuthReqSig, _ := srv44.SignWithContext([]byte(pqHdr+"."+badAuthReqPay), nkeys.ContextJWTV2)
 	invalid = append(invalid, jwtInvalidVector{
 		Name:          "auth-request-server-id-mismatch",
 		Token:         pqHdr + "." + badAuthReqPay + "." + encodeToString(badAuthReqSig),
@@ -687,10 +701,11 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 	})
 
 	return jwtVectorFile{
-		Version:     "1",
-		Description: "Post-quantum NATS JWT (RFC 9964 ML-DSA + Ed25519) cross-language verification test vectors. Signatures are hedged FIPS 204 ML-DSA with empty context and RFC 7515 compact JWS signing input.",
-		Valid:       valid,
-		Invalid:     invalid,
+		Version:      "1",
+		Description:  "Post-quantum NATS JWT (RFC 9964 ML-DSA + Ed25519) cross-language verification test vectors. ML-DSA signatures use hedged FIPS 204 ML-DSA with domain-separation context \"NATS jwt v2\" and RFC 7515 compact JWS signing input.",
+		MLDSAContext: nkeys.ContextJWTV2,
+		Valid:        valid,
+		Invalid:      invalid,
 	}
 }
 
@@ -749,7 +764,10 @@ func TestPQCrossLanguageVectors(t *testing.T) {
 				AssertTrue(ok, t)
 				pk, err := mldsa.NewPublicKey(mldsaParamsForAlg(t, alg), rawPub)
 				AssertNoError(err, t)
-				AssertNoError(mldsa.Verify(pk, []byte(v.SigningInput), sigBytes, nil), t)
+				AssertNoError(mldsa.Verify(pk, []byte(v.SigningInput), sigBytes, &mldsa.Options{Context: nkeys.ContextJWTV2}), t)
+				if err := mldsa.Verify(pk, []byte(v.SigningInput), sigBytes, nil); err == nil {
+					t.Fatalf("expected empty-context verify to fail for %s", v.Name)
+				}
 			default:
 				t.Fatalf("unexpected jose_alg %q", v.JoseAlg)
 			}
@@ -827,4 +845,77 @@ func FuzzParseUnverified(f *testing.F) {
 		_, _ = ParseGenericUnverified(input)
 		_, _ = Decode(input)
 	})
+}
+
+func TestPQJWTDomainSeparationContext(t *testing.T) {
+	for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87} {
+		t.Run(alg.String(), func(t *testing.T) {
+			op, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opPub, err := op.PublicKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			oc := NewOperatorClaims(opPub)
+			oc.Name = "CTX-TEST"
+			tok, err := oc.Encode(op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodeOperatorClaims(tok); err != nil {
+				t.Fatalf("DecodeOperatorClaims(valid) = %v", err)
+			}
+
+			parts := strings.Split(tok, ".")
+			if len(parts) != 3 {
+				t.Fatalf("expected 3 JWT parts, got %d", len(parts))
+			}
+			signingInput := parts[0] + "." + parts[1]
+			sigBytes, err := decodeString(parts[2])
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Valid JWT signature must verify ONLY under nkeys.ContextJWTV2, never empty or auth nonce context.
+			if err := op.VerifyWithContext([]byte(signingInput), sigBytes, nkeys.ContextJWTV2); err != nil {
+				t.Fatalf("VerifyWithContext(ContextJWTV2) = %v", err)
+			}
+			if err := op.Verify([]byte(signingInput), sigBytes); err == nil {
+				t.Fatal("expected PQ JWT signature to fail empty-context Verify")
+			}
+			if err := op.VerifyWithContext([]byte(signingInput), sigBytes, nkeys.ContextClientAuthNonceV1); err == nil {
+				t.Fatal("expected PQ JWT signature to fail client-auth-nonce context Verify")
+			}
+
+			// Forging a token using empty-context Sign() or client-auth-nonce context must be rejected.
+			for _, badCtx := range []string{"", nkeys.ContextClientAuthNonceV1, nkeys.ContextLeafAuthNonceV1} {
+				badSig, err := op.SignWithContext([]byte(signingInput), badCtx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				forged := signingInput + "." + encodeToString(badSig)
+				if _, err := DecodeOperatorClaims(forged); err == nil {
+					t.Fatalf("expected forged JWT signed with context %q to fail verification", badCtx)
+				}
+			}
+
+			// External SignFn must also sign with nkeys.ContextJWTV2 for PQ keys.
+			if _, err := oc.EncodeWithSigner(op, func(_ string, data []byte) ([]byte, error) {
+				return op.Sign(data)
+			}); err == nil {
+				t.Fatal("expected EncodeWithSigner with empty-context SignFn to fail for PQ key")
+			}
+			extTok, err := oc.EncodeWithSigner(op, func(_ string, data []byte) ([]byte, error) {
+				return op.SignWithContext(data, nkeys.ContextJWTV2)
+			})
+			if err != nil {
+				t.Fatalf("EncodeWithSigner(ContextJWTV2) = %v", err)
+			}
+			if _, err := DecodeOperatorClaims(extTok); err != nil {
+				t.Fatalf("DecodeOperatorClaims(extTok) = %v", err)
+			}
+		})
+	}
 }

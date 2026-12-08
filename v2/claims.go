@@ -227,11 +227,11 @@ func (c *ClaimsData) doEncode(header *Header, kp nkeys.KeyPair, claim Claims, fn
 		if err != nil {
 			return "", err
 		}
-		if err := kp.Verify([]byte(toSign), sig); err != nil {
+		if err := verifyJWTBytes(kp, []byte(toSign), sig); err != nil {
 			return "", fmt.Errorf("external signer produced invalid signature: %w", err)
 		}
 	} else {
-		sig, err = kp.Sign([]byte(toSign))
+		sig, err = signJWTBytes(kp, []byte(toSign))
 		if err != nil {
 			return "", err
 		}
@@ -282,6 +282,20 @@ func parseClaims(s string, target Claims) error {
 		return err
 	}
 	return json.Unmarshal(h, &target)
+}
+
+func signJWTBytes(kp nkeys.KeyPair, toSign []byte) ([]byte, error) {
+	if kp.Algorithm().IsPostQuantum() {
+		return kp.SignWithContext(toSign, nkeys.ContextJWTV2)
+	}
+	return kp.Sign(toSign)
+}
+
+func verifyJWTBytes(kp nkeys.KeyPair, toSign, sig []byte) error {
+	if kp.Algorithm().IsPostQuantum() {
+		return kp.VerifyWithContext(toSign, sig, nkeys.ContextJWTV2)
+	}
+	return kp.Verify(toSign, sig)
 }
 
 // Verify verifies that the encoded payload was signed by the

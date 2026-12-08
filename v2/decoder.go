@@ -738,7 +738,7 @@ func (e *parsedEnvelope) verifyWithKey(issuerPubKey string, cfg *verifyConfig) e
 		}
 		return errors.New("claim failed V2 signature verification")
 	}
-	if err := kp.Verify([]byte(e.signingInput), e.sig); err != nil {
+	if err := verifyJWTBytes(kp, []byte(e.signingInput), e.sig); err != nil {
 		if e.isV1 {
 			return errors.New("claim failed V1 signature verification")
 		}
