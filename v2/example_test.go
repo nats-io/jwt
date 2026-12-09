@@ -12,7 +12,7 @@ import (
 
 func TestExample(t *testing.T) {
 	// create an operator key pair (private key)
-	okp, err := nkeys.CreateOperator()
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestExample(t *testing.T) {
 	oc := jwt.NewOperatorClaims(opk)
 	oc.Name = "O"
 	// add an operator signing key to sign accounts
-	oskp, err := nkeys.CreateOperator()
+	oskp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestExample(t *testing.T) {
 	}
 
 	// create an account keypair
-	akp, err := nkeys.CreateAccount()
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestExample(t *testing.T) {
 	ac := jwt.NewAccountClaims(apk)
 	ac.Name = "A"
 	// create a signing key that we can use for issuing users
-	askp, err := nkeys.CreateAccount()
+	askp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestExample(t *testing.T) {
 	// because they will be signed by the account. The server will
 	// look up the account get a list of keys the account has and
 	// verify that the user was issued by one of those keys
-	ukp, err := nkeys.CreateUser()
+	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,5 +195,103 @@ func main() {
 `, credsPath)
 	if err := os.WriteFile(path.Join(dir, "main.go"), []byte(connect), 0644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestIdentityChangeExamples(t *testing.T) {
+	// Setup: classical Ed25519 operator & account
+	oldOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldOpPub, _ := oldOpKP.PublicKey()
+
+	oldAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldAccPub, _ := oldAccKP.PublicKey()
+
+	curOp := NewOperatorClaims(oldOpPub)
+	curOp.Name = "O"
+	curOp.SystemAccount = oldAccPub
+	currentOpJWT, err := curOp.Encode(oldOpKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origAC := NewAccountClaims(oldAccPub)
+	origAC.Name = "SYS"
+	storedJWT, err := origAC.Encode(oldOpKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Operator identity upgrade (classical -> PQ) via ChangeIdentity
+	decCurOp, err := DecodeOperatorClaims(currentOpJWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newOpPub, _ := newOpKP.PublicKey()
+	nextOp, err := decCurOp.ChangeIdentity(newOpPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextOp.SigningKeys.Add(decCurOp.SubjectPublicKey())
+	nextOpJWT, err := nextOp.Encode(newOpKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opClaims, err := DecodeOperatorClaims(nextOpJWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Account principal upgrade (classical -> PQ, preserving immutable sub) via SetPrincipal
+	newAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newAccPub, _ := newAccKP.PublicKey()
+	storedClaims, err := DecodeWithResolver(storedJWT, opClaims.ResolveKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextAC := storedClaims.(*AccountClaims)
+	if err := nextAC.SetPrincipal(newAccPub); err != nil {
+		t.Fatal(err)
+	}
+	nextAC.SigningKeys.Add(oldAccPub)
+	rotatedAccountJWT, err := nextAC.Encode(newOpKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decRotated, err := DecodeWithResolver(rotatedAccountJWT, opClaims.ResolveKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotatedAC := decRotated.(*AccountClaims)
+
+	userKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userPub, _ := userKP.PublicKey()
+	uc := NewUserClaims(userPub)
+	uc.IssuerAccount = rotatedAC.AccountID()
+	userJWT, err := uc.Encode(newAccKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decUser, err := DecodeWithResolver(userJWT, rotatedAC.ResolveKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rotatedAC.DidSign(decUser) {
+		t.Fatal("rotated account did not sign user")
 	}
 }

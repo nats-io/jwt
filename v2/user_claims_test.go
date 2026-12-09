@@ -16,6 +16,9 @@
 package jwt
 
 import (
+	"errors"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -476,5 +479,278 @@ func TestUserClaimsSignerFn(t *testing.T) {
 	uc2.Validate(vr)
 	if !vr.IsEmpty() {
 		t.Fatalf("claims validation should not have failed, got %+v", vr.Issues)
+	}
+}
+
+func TestPQTrustChainAndKeyBinding(t *testing.T) {
+	// PQ Operator (ML-DSA-87) -> PQ Account (ML-DSA-65) -> PQ User (ML-DSA-44)
+	opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA87)
+	AssertNoError(err, t)
+	opPub, _ := opKP.PublicKey()
+	opID, _ := opKP.ID()
+
+	opSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+	AssertNoError(err, t)
+	opSKPub, _ := opSK.PublicKey()
+	opSKID, _ := opSK.ID()
+
+	// encode does not fill in public_key: an ID-only PQ operator is refused
+	ocID := NewOperatorClaims(opID)
+	_, err = ocID.Encode(opKP)
+	if !errors.Is(err, errPQSubjectRequiresPublicKey) || !strings.Contains(err.Error(), "ChangeIdentity") {
+		t.Fatalf("expected missing public_key error naming ChangeIdentity, got %v", err)
+	}
+	AssertEquals("", ocID.PublicKey, t)
+
+	// a PQ operator created from its full public key carries it
+	oc := NewOperatorClaims(opPub)
+	oc.SigningKeys.Add(opSKPub)
+	opTok, err := oc.Encode(opKP)
+	AssertNoError(err, t)
+	AssertEquals(opPub, oc.PublicKey, t)
+
+	// Self-signed PQ Operator decodes directly via DecodeOperatorClaims.
+	ocDec, err := DecodeOperatorClaims(opTok)
+	AssertNoError(err, t)
+	AssertEquals(opID, ocDec.Subject, t)
+	AssertEquals(opPub, ocDec.SubjectPublicKey(), t)
+	AssertTrue(ocDec.HasSigningKey(opSKID), t)
+	AssertTrue(ocDec.HasSigningKey(opSKPub), t)
+
+	// Delegated PQ Operator JWT (signed by operator signing key, iss != sub) must NOT self-verify via Decode.
+	delegatedOpTok, err := oc.Encode(opSK)
+	AssertNoError(err, t)
+	if _, err := DecodeOperatorClaims(delegatedOpTok); err == nil {
+		t.Fatal("expected delegated PQ operator JWT to require resolver")
+	}
+	_, err = DecodeWithResolver(delegatedOpTok, ocDec.ResolveKey)
+	AssertNoError(err, t)
+
+	// PQ Account constructed from full public key normalizes Subject=ID, PublicKey=full.
+	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
+	AssertNoError(err, t)
+	accPub, _ := accKP.PublicKey()
+	accID, _ := accKP.ID()
+
+	accSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	accSKPub, _ := accSK.PublicKey()
+	accSKID, _ := accSK.ID()
+
+	ac := NewAccountClaims(accPub)
+	AssertEquals(accID, ac.Subject, t)
+	AssertEquals(accPub, ac.PublicKey, t)
+	ac.SigningKeys.Add(accSKPub)
+
+	// Self-signed PQ Account decodes directly and triggers self-signed limits warning.
+	selfAccTok, err := ac.Encode(accKP)
+	AssertNoError(err, t)
+	selfAcc, err := DecodeAccountClaims(selfAccTok)
+	AssertNoError(err, t)
+	vr := CreateValidationResults()
+	selfAcc.Validate(vr)
+	AssertFalse(vr.IsBlocking(false), t)
+	AssertTrue(len(vr.Warnings()) > 0, t)
+
+	// Operator-signed PQ Account requires operator resolver.
+	accTok, err := ac.Encode(opSK)
+	AssertNoError(err, t)
+	if _, err := DecodeAccountClaims(accTok); err == nil {
+		t.Fatal("expected operator-signed PQ account JWT to require issuer key")
+	}
+	accClaim, err := DecodeWithResolver(accTok, ocDec.ResolveKey)
+	AssertNoError(err, t)
+	acDec := accClaim.(*AccountClaims)
+	AssertTrue(ocDec.DidSign(acDec), t)
+	AssertEquals(accPub, acDec.SubjectPublicKey(), t)
+
+	// PQ User signed by PQ Account signing key (IssuerAccount normalized from full key to ID).
+	uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	uPub, _ := uKP.PublicKey()
+	uID, _ := uKP.ID()
+	uc := NewUserClaims(uPub)
+	uc.IssuerAccount = accPub // full key normalized to ID on Encode
+	uTok, err := uc.Encode(accSK)
+	AssertNoError(err, t)
+	AssertEquals(accID, uc.IssuerAccount, t)
+	if _, err := DecodeUserClaims(uTok); err == nil {
+		t.Fatal("expected PQ user JWT to require issuer key")
+	}
+	ut, err := ParseUnverified(uTok)
+	AssertNoError(err, t)
+	AssertEquals(accSKID, ut.Issuer(), t)
+	AssertEquals(accID, ut.IssuerAccount(), t)
+	AssertEquals(uID, ut.Subject(), t)
+	verifiedUser, err := ut.Verify(acDec.ResolveKey)
+	AssertNoError(err, t)
+	ucDec := verifiedUser.(*UserClaims)
+	AssertTrue(acDec.DidSign(ucDec), t)
+	AssertEquals(uPub, ucDec.SubjectPublicKey(), t)
+
+	// Classical User signed by PQ Account is allowed (top-down migration).
+	edUKP := createUserNKey(t)
+	edUPub := publicKey(edUKP, t)
+	edUC := NewUserClaims(edUPub)
+	edUTok, err := edUC.Encode(accKP)
+	AssertNoError(err, t)
+	edVerified, err := DecodeWithResolver(edUTok, acDec.ResolveKey)
+	AssertNoError(err, t)
+	AssertEquals("", edVerified.(*UserClaims).PublicKey, t)
+	AssertEquals(edUPub, edVerified.(*UserClaims).SubjectPublicKey(), t)
+
+	// Monotonic rule violations must fail on Encode and Validate.
+	edOpKP := createOperatorNKey(t)
+	edAccKP := createAccountNKey(t)
+	// Classical operator cannot have PQ signing key.
+	badOp := NewOperatorClaims(publicKey(edOpKP, t))
+	badOp.SigningKeys.Add(opSKPub)
+	if _, err := badOp.Encode(edOpKP); err == nil {
+		t.Fatal("expected classical operator with PQ signing key to fail encode")
+	}
+	// Classical account cannot have PQ signing key.
+	badAcc := NewAccountClaims(publicKey(edAccKP, t))
+	badAcc.SigningKeys.Add(accSKPub)
+	if _, err := badAcc.Encode(edOpKP); err == nil {
+		t.Fatal("expected classical account with PQ signing key to fail encode")
+	}
+	// Classical operator cannot sign PQ account.
+	pqAcc2 := NewAccountClaims(accPub)
+	if _, err := pqAcc2.Encode(edOpKP); err == nil {
+		t.Fatal("expected classical operator signing PQ account to fail encode")
+	}
+	// Classical account cannot sign PQ user.
+	pqUser2 := NewUserClaims(uPub)
+	if _, err := pqUser2.Encode(edAccKP); err == nil {
+		t.Fatal("expected classical account signing PQ user to fail encode")
+	}
+	// Mismatched PublicKey on PQ user fails encode and parse.
+	otherUKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	otherUPub, _ := otherUKP.PublicKey()
+	badUser := NewUserClaims(uID)
+	badUser.PublicKey = otherUPub
+	if _, err := badUser.Encode(accKP); err == nil {
+		t.Fatal("expected mismatched PublicKey to fail encode")
+	}
+	// Tampered unbound PublicKey in raw JWT fails ParseUnverified immediately.
+	hdr := encodeToString([]byte(`{"typ":"JWT","alg":"ML-DSA-44"}`))
+	badPayload := encodeToString([]byte(
+		`{"iss":"` + accID + `","sub":"` + uID + `","nats":{"public_key":"` + otherUPub + `","type":"user","version":2}}`,
+	))
+	fakeSig, err := accKP.Sign([]byte(hdr + "." + badPayload))
+	AssertNoError(err, t)
+	if _, err := ParseUnverified(hdr + "." + badPayload + "." + encodeToString(fakeSig)); err == nil {
+		t.Fatal("expected ParseUnverified to reject unbound public_key")
+	}
+	// ExternalAuthorization accepts PQ user/account IDs and X-Wing XKey, rejects curve ID.
+	xwingKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+	AssertNoError(err, t)
+	xwingPub, _ := xwingKP.PublicKey()
+	xwingID, _ := xwingKP.ID()
+	acDec.Authorization.AuthUsers.Add(uID)
+	acDec.Authorization.AllowedAccounts.Add(accID)
+	acDec.Authorization.XKey = xwingPub
+	vr = CreateValidationResults()
+	acDec.Validate(vr)
+	AssertFalse(vr.IsBlocking(false), t)
+	acDec.Authorization.XKey = xwingID
+	vr = CreateValidationResults()
+	acDec.Validate(vr)
+	AssertTrue(vr.IsBlocking(false), t)
+}
+
+// TestUserPermissionLimitsClone checks that Clone copies every field, that
+// the copy shares nothing with the original, and that a cloned template can
+// be given to a new scope for another signing key, classical or post-quantum.
+func TestUserPermissionLimitsClone(t *testing.T) {
+	var tpl UserPermissionLimits
+	tpl.Pub.Allow.Add("jobs.>")
+	tpl.Pub.Deny.Add("jobs.admin")
+	tpl.Sub.Allow.Add("_INBOX.>")
+	tpl.Sub.Deny.Add("secret.>")
+	tpl.Resp = &ResponsePermission{MaxMsgs: 1, Expires: time.Second}
+	tpl.Src.Add("10.0.0.0/8")
+	tpl.Times = []TimeRange{{Start: "08:00:00", End: "17:00:00"}}
+	tpl.Locale = "UTC"
+	tpl.Subs = 10
+	tpl.Data = 1024
+	tpl.Payload = 512
+	tpl.BearerToken = true
+	tpl.ProxyRequired = true
+	tpl.AllowedConnectionTypes.Add(ConnectionTypeStandard)
+
+	c := tpl.Clone()
+	if !reflect.DeepEqual(c, tpl) {
+		t.Fatalf("clone differs:\n%+v\n%+v", c, tpl)
+	}
+	if empty := (UserPermissionLimits{}).Clone(); !reflect.DeepEqual(empty, UserPermissionLimits{}) {
+		t.Fatalf("clone of empty limits = %+v", empty)
+	}
+
+	// changing the copy leaves the original alone
+	c.Pub.Allow[0] = "changed"
+	c.Pub.Deny[0] = "changed"
+	c.Sub.Allow[0] = "changed"
+	c.Sub.Deny[0] = "changed"
+	c.Resp.MaxMsgs = 99
+	c.Src[0] = "changed"
+	c.Times[0].Start = "00:00:00"
+	c.AllowedConnectionTypes[0] = "changed"
+	if tpl.Pub.Allow[0] != "jobs.>" || tpl.Pub.Deny[0] != "jobs.admin" || tpl.Sub.Allow[0] != "_INBOX.>" ||
+		tpl.Sub.Deny[0] != "secret.>" || tpl.Resp.MaxMsgs != 1 || tpl.Src[0] != "10.0.0.0/8" ||
+		tpl.Times[0].Start != "08:00:00" || tpl.AllowedConnectionTypes[0] != ConnectionTypeStandard {
+		t.Fatalf("changing the clone changed the original: %+v", tpl)
+	}
+
+	// a scope for x.y: clone its template and modify the copy, appending in
+	// place where a shared list would write into the original
+	xy := NewUserScope()
+	xy.Template.Pub.Allow = make(StringList, 0, 4)
+	xy.Template.Pub.Allow.Add("x.y")
+	mod := xy.Template.Clone()
+	mod.Pub.Allow.Add("x.z")
+	mod.Pub.Allow[0] = "x.w"
+	mod.Sub.Allow.Add("x.>")
+	if !reflect.DeepEqual(xy.Template.Pub.Allow, StringList{"x.y"}) || len(xy.Template.Sub.Allow) != 0 {
+		t.Fatalf("modifying the clone changed the original: pub %v sub %v", xy.Template.Pub.Allow, xy.Template.Sub.Allow)
+	}
+	if !reflect.DeepEqual(mod.Pub.Allow, StringList{"x.w", "x.z"}) {
+		t.Fatalf("clone pub allow = %v", mod.Pub.Allow)
+	}
+
+	// the same template for scopes on different signers, classical or
+	// post-quantum
+	opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	opPub, _ := opKP.PublicKey()
+	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	accPub, _ := accKP.PublicKey()
+	ac := NewAccountClaims(accPub)
+	var keys []string
+	for _, alg := range []nkeys.Alg{nkeys.AlgEd25519, nkeys.AlgMLDSA44, nkeys.AlgEd25519} {
+		kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+		AssertNoError(err, t)
+		pub, _ := kp.PublicKey()
+		s := NewUserScope()
+		s.Key = pub
+		s.Role = "workers"
+		s.Template = tpl.Clone()
+		ac.SigningKeys.AddScopedSigner(s)
+		keys = append(keys, pub)
+	}
+	tok, err := ac.Encode(opKP)
+	AssertNoError(err, t)
+	dec, err := DecodeWithKey(tok, opPub)
+	AssertNoError(err, t)
+	for _, k := range keys {
+		s, ok := dec.(*AccountClaims).SigningKeys.GetScope(k)
+		if !ok {
+			t.Fatalf("no scope for %s", k)
+		}
+		if us := s.(*UserScope); us.Role != "workers" || !reflect.DeepEqual(us.Template, tpl) {
+			t.Fatalf("scope for %s differs after encode and decode: %+v", k, us)
+		}
 	}
 }

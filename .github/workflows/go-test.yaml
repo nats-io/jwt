@@ -3,11 +3,15 @@ on: [push, pull_request]
 
 jobs:
   test:
-    name: ${{ matrix.config.kind }} ${{ matrix.config.os }}
+    name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            canonical: true
+          - os: windows-latest
+            canonical: false
     env:
       GO111MODULE: "on"
 
@@ -23,25 +27,33 @@ jobs:
         with:
           go-version: stable
           check-latest: true
+          cache-dependency-path: v2/go.sum
+
+      - name: Run staticcheck
+        uses: dominikh/staticcheck-action@v1.4.1
+        with:
+          version: "latest"
+          install-go: false
+          working-directory: v2
+        if: matrix.canonical
 
       - name: Install deps
         shell: bash --noprofile --norc -x -eo pipefail {0}
         run: |
-          go install honnef.co/go/tools/cmd/staticcheck@latest
           go install github.com/client9/misspell/cmd/misspell@latest
           go install github.com/wadey/gocovmerge@latest
+        if: matrix.canonical
 
       - name: Lint
         shell: bash --noprofile --norc -x -eo pipefail {0}
         run: |
           cd v2
           GO_LIST=$(go list ./...)
-          go build
+          go build ./...
           $(exit $(go fmt $GO_LIST | wc -l))
           go vet $GO_LIST
           which misspell
           find . -type f -name "*.go" | xargs misspell -error -locale US
-          staticcheck $GO_LIST
         if: matrix.canonical
 
       - name: Tests
@@ -51,7 +63,7 @@ jobs:
           mkdir -p cov
           cd v2
           go get -t ./...
-          go test -v -race -covermode=atomic -coverprofile=../cov/v2.out -coverpkg=github.com/nats-io/jwt/v2 .
+          go test -v -race -covermode=atomic -coverprofile=../cov/v2.out -coverpkg=github.com/nats-io/jwt/v2 . ./test
           cd v1compat
           go test -v -race -covermode=atomic -coverprofile=../../cov/v1.out -coverpkg=github.com/nats-io/jwt/v2/v1compat .
           cd ../..
@@ -65,7 +77,7 @@ jobs:
           set -e
           cd v2
           go get -t ./...
-          go test -v -race .
+          go test -v -race ./...
           set +e
         if: runner.os == 'Windows'
 

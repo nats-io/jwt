@@ -1,15 +1,58 @@
 # JWT
-A [JWT](https://jwt.io/) implementation that uses [nkeys](https://github.com/nats-io/nkeys) to digitally sign JWT tokens.
-Nkeys use [Ed25519](https://ed25519.cr.yp.to/) to provide authentication of JWT claims.
 
+A [JWT](https://jwt.io/) implementation that uses [nkeys](https://github.com/nats-io/nkeys) to digitally sign JWT tokens.
+NKeys supports post-quantum [ML-DSA (FIPS 204)](https://csrc.nist.gov/pubs/fips/204/final) using [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html) JOSE algorithm identifiers (`"ML-DSA-44"`, `"ML-DSA-65"`, `"ML-DSA-87"`) alongside classical [Ed25519](https://ed25519.cr.yp.to/) (`"ed25519-nkey"`, and legacy v1 `"ed25519"` for decode).
 
 [![License Apache 2](https://img.shields.io/badge/License-Apache2-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 [![ReportCard](https://goreportcard.com/badge/github.com/nats-io/jwt)](https://goreportcard.com/report/nats-io/jwt)
 [![Build Status](https://github.com/nats-io/jwt/actions/workflows/go-test.yaml/badge.svg?branch=main)](https://github.com/nats-io/jwt/actions)
 [![GoDoc](https://godoc.org/github.com/nats-io/jwt?status.png)](https://godoc.org/github.com/nats-io/jwt/v2)
 [![Coverage Status](https://coveralls.io/repos/github/nats-io/jwt/badge.svg?branch=main)](https://coveralls.io/github/nats-io/jwt?branch=main)
+
+## Post-Quantum JWTs (RFC 9964 ML-DSA)
+
+### Supported Algorithms & Policy Controls
+
+- **Emitted JOSE** **`alg`** **values (`SigningAlgorithms()`)**: `"ML-DSA-44"`, `"ML-DSA-65"`, `"ML-DSA-87"` (exact-case pure ML-DSA using RFC 9964 algorithm identifiers with FIPS 204 domain-separation context `"NATS jwt v2"` / `nkeys.ContextJWTV2`) and `"ed25519-nkey"`.
+- **Accepted decode** **`alg`** **values (`AllowedAlgorithms()`)**: all signing algorithms plus legacy v1 `"ed25519"` (decode-only). Any algorithm not in `AllowedAlgorithms()` is rejected at parse time; callers can validate configured algorithm names with `IsAllowedAlgorithm(alg)` and restrict verification per call with `WithAllowedAlgorithms(algs...)`.
+- **Top-down monotonic rule**: classical Ed25519 signers cannot issue post-quantum `Operator`, `Account`, or `User` claims or accounts carrying post-quantum `public_key` / `signing_keys`; classical `Operator` subjects cannot list post-quantum signing keys. Existing classical `Account` subjects (`sub = A_old`) remain immutable forever and migrate to PQ by rotating `Account.PublicKey` (and/or adding PQ `SigningKeys`) under a PQ Operator signature.
+
+### Identities & Wire Schema
+
+- Identity fields (`sub`, `iss`, `issuer_account`, `system_account`, `revocations`, `imports[].account`, `auth_users`, `allowed_accounts`) store compact canonical NKey IDs (`kp.ID()`, 60–111 chars for ML-DSA; 56 chars for Ed25519).
+- `Operator` and `User` claims with a post-quantum subject carry their full encoded public key in `nats.public_key` (`ID(public_key) == sub`). On `Account` claims, `sub` (`AccountID()`) is immutable forever while `nats.public_key` holds the active PQ principal root key (`PrincipalPublicKey()` / `PrincipalID()`), which may differ from `sub` after classical→PQ migration or PQ→PQ rotation.
+- `Account.StrictSigningKeyUsage` (`strict_signing_key_usage`, default `false`) mirrors `Operator.StrictSigningKeyUsage` so accounts can keep `PrincipalPublicKey()` strictly as an offline root key (`DidSignWithStrict(c, operatorStrict)` enforces `operatorStrict || accountStrict`).
+- `Operator.SigningKeys`, `Account.SigningKeys`, and `UserScope.Key` hold full encoded public keys (`kp.PublicKey()`), while `SigningKeys.Contains`, `GetScope`, `Remove`, `DidSign`, and `ResolveKey` match either full public keys or canonical IDs.
+- `AuthorizationRequestClaims` carries `nats.server_id.public_key` bound to `server_id.id == iss` for post-quantum server signers.
+
+### Parent-Resolved Verification & Authorization
+
+- `Decode` and typed `Decode*Claims` always fail closed: classical Ed25519 tokens and eligible self-verifying PQ tokens (`OperatorClaims` where `IsSelfSigned()`, `AccountClaims` where `IsSignedByPrincipal()`, `AuthorizationRequestClaims`, and `RotationClaims`) verify directly; non-self-verifying PQ child tokens return `ErrIssuerKeyRequired`. Note that `AccountClaims.IsSelfSigned()` stays strict (`Issuer == Subject == PrincipalID()`); rotation CSRs where `ID(PublicKey) != Subject` satisfy `IsSignedByPrincipal()` and must be verified against stored state via `ApplyAccountRotation`.
+- Verify child tokens against their parent using:
+  - `DecodeWithKey(token, issuerPublicKey, opts...)` / `DecodeWithResolver(token, parent.ResolveKey, opts...)` (returns an error wrapping `ErrUnknownIssuer` and `ErrIssuerKeyRequired` when the resolver does not know the issuer)
+  - `ParseUnverified(token)` → `*UnverifiedToken` (`Type()`, `Algorithm()`, `Issuer()`, `IssuerAccount()`, `Subject()`, `UnverifiedClaims()`, `Verify(parent.ResolveKey, opts...)`, `VerifyWithKey(pub, opts...)`) for parse-once lookup-then-verify flows.
+- Full verification + authorization flow for a child token:
+  1. Resolve and verify the signature with `DecodeWithResolver` (or `ParseUnverified` + `Verify`).
+  2. Confirm trust/ownership with `parent.DidSign(claims)` (and for scoped users, `ValidateScopedSigner` / scope resolution).
+  3. Run `claims.Validate(vr)` and check `vr.IsBlocking(false)` (and for account imports carrying PQ activations, call `ac.Imports.ValidateWithResolver(ac, resolver, vr, opts...)` or `imp.ValidateWithResolver(ac, resolver, vr, opts...)` since offline `Import.Validate` emits a non-blocking warning when it cannot resolve the exporter's PQ signing key).
+- For `.creds` generation, `FormatUserConfig(userJWT, seed)` verifies classical/self-verifying JWTs and structurally checks PQ user JWTs; use `FormatUserConfigWithKey(userJWT, seed, issuerPub, opts...)` to cryptographically verify a PQ user JWT before formatting.
+
+### Migration Notes
+
+- **Go & `nkeys` version**: `jwt/v2` PQ support requires Go 1.27+ (`crypto/mldsa`) and `github.com/nats-io/nkeys` `v0.5.0`+ (`nkeys.Create*()` defaults to classical `Ed25519`/`X25519`; use `nkeys.CreatePairWithAlg(prefix, nkeys.AlgMLDSA44)` to generate post-quantum keys).
+- **Server `max_control_line`**: ML-DSA user JWTs and signatures are larger than Ed25519 (typically ~6–10 KiB for `ML-DSA-44` up to ~15+ KiB for `ML-DSA-87`); ensure NATS servers increase `max_control_line` accordingly when accepting PQ `CONNECT` frames.
+- **`WithAllowedAlgorithms` scope**: Policy options passed to `Decode*` / `Verify*` govern the verified token's outer JOSE `alg` (checked before invoking any `KeyResolver`). Multiple `WithAllowedAlgorithms` options intersect; pass the same options to `Import.ValidateWithResolver` when validating PQ activation tokens.
+
+### Cross-Language Test Vectors
+
+Verify-only RFC 9964 and NATS PQ JWT vectors (valid and negative cases) are published at [v2/testvectors/jwt\_pq\_vectors.json](v2/testvectors/jwt_pq_vectors.json).
+
+## Example
+
 ```go
-// create an operator key pair (private key)
+// create an operator key pair (private key).
+// Note: nkeys.Create*() defaults to Ed25519; to generate post-quantum keys,
+// use nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44).
 okp, err := nkeys.CreateOperator()
 if err != nil {
   t.Fatal(err)
@@ -92,6 +135,16 @@ if err != nil {
   t.Fatal(err)
 }
 
+// verify the operator-signed account JWT using the operator's resolver
+decodedAcc, err := jwt.DecodeWithResolver(accountJWT, oc.ResolveKey)
+if err != nil {
+  t.Fatal(err)
+}
+ac = decodedAcc.(*jwt.AccountClaims)
+if !oc.DidSign(ac) {
+  t.Fatal("account was not signed by operator")
+}
+
 // now back to the account, the account can issue users
 // need not be known to the operator - the users are trusted
 // because they will be signed by the account. The server will
@@ -107,8 +160,8 @@ if err != nil {
 }
 uc := jwt.NewUserClaims(upk)
 // since the jwt will be issued by a signing key, the issuer account
-// must be set to the public ID of the account
-uc.IssuerAccount = apk
+// must be set to the canonical ID of the account
+uc.IssuerAccount = ac.Subject
 userJwt, err := uc.Encode(askp)
 if err != nil {
   t.Fatal(err)
@@ -118,8 +171,16 @@ useed, err := ukp.Seed()
 if err != nil {
   t.Fatal(err)
 }
+// verify the user JWT against the account's keys before writing creds
+decodedUser, err := jwt.DecodeWithResolver(userJwt, ac.ResolveKey)
+if err != nil {
+  t.Fatal(err)
+}
+if !ac.DidSign(decodedUser) {
+  t.Fatal("user was not signed by account")
+}
 // generate a creds formatted file that can be used by a NATS client
-creds, err := jwt.FormatUserConfig(userJwt, useed)
+creds, err := jwt.FormatUserConfigWithKey(userJwt, useed, aspk)
 if err != nil {
   t.Fatal(err)
 }
@@ -149,15 +210,15 @@ resolver: MEMORY
 resolver_preload: {
 	%s: %s
 }
-`, operatorJWT, apk, accountJWT)
+`, operatorJWT, ac.Subject, accountJWT)
 if err := os.WriteFile(path.Join(dir, "resolver.conf"),
   []byte(resolver), 0644); err != nil {
     t.Fatal(err)
 }
 
-// store the creds
+// store the creds with owner-only permissions
 credsPath := path.Join(dir, "u.creds")
-if err := os.WriteFile(credsPath, creds, 0644); err != nil {
+if err := os.WriteFile(credsPath, creds, 0600); err != nil {
   t.Fatal(err)
 }
 
@@ -194,4 +255,82 @@ func main() {
 if err := os.WriteFile(path.Join(dir, "main.go"), []byte(connect), 0644); err != nil {
   t.Fatal(err)
 }
+```
+
+## Key Rotation Examples
+
+### Rotating an Account Principal Key (Classical → PQ or PQ → PQ)
+
+Existing accounts keep their immutable `sub` (`ac.AccountID()`) forever while rotating `ac.PublicKey` (`ac.PrincipalPublicKey()` / `ac.PrincipalID()`) via `SetPrincipal`:
+
+```go
+// Given:
+//   opClaims   *jwt.OperatorClaims // current PQ operator (may include classical signing keys)
+//   opSigner   nkeys.KeyPair       // PQ operator root or signing key
+//   storedJWT  string              // current operator-signed Account JWT (sub = A_old)
+//   oldAccPub  string              // outgoing account public key (optional transition signing key)
+
+// 1. Create the new PQ principal keypair (ML-DSA-44/65/87).
+newAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+if err != nil {
+  t.Fatal(err)
+}
+newAccPub, _ := newAccKP.PublicKey()
+
+// 2. Decode the stored account JWT and update its principal while preserving immutable sub.
+storedClaims, err := jwt.DecodeWithResolver(storedJWT, opClaims.ResolveKey)
+if err != nil {
+  t.Fatal(err)
+}
+nextAC := storedClaims.(*jwt.AccountClaims)
+if err := nextAC.SetPrincipal(newAccPub); err != nil {
+  t.Fatal(err)
+}
+nextAC.SigningKeys.Add(oldAccPub) // optional transition window for legacy users
+rotatedAccountJWT, err := nextAC.Encode(opSigner)
+if err != nil {
+  t.Fatal(err)
+}
+
+// 3. Users signed by the rotated PQ principal key (or any PQ signing key) set
+//    IssuerAccount to the immutable AccountID() so servers resolve the account.
+userKP, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+userPub, _ := userKP.PublicKey()
+uc := jwt.NewUserClaims(userPub)
+uc.IssuerAccount = nextAC.AccountID()
+userJWT, err := uc.Encode(newAccKP)
+if err != nil {
+  t.Fatal(err)
+}
+```
+
+### Rotating an Operator Root Key
+
+Operator rotation replaces the Operator root key (`O_old → O_new`) while retaining `O_old` in `SigningKeys` and keeping `SystemAccount` unchanged:
+
+```go
+// Given:
+//   currentOpJWT string // currently deployed Operator JWT (signed by O_old)
+curOp, err := jwt.DecodeOperatorClaims(currentOpJWT)
+if err != nil {
+  t.Fatal(err)
+}
+
+// Create the new PQ Operator root keypair and self-signed Operator JWT,
+// retaining O_old in SigningKeys and preserving SystemAccount.
+newOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+if err != nil {
+  t.Fatal(err)
+}
+newOpPub, _ := newOpKP.PublicKey()
+
+nextOp := jwt.NewOperatorClaims(newOpPub)
+nextOp.Name = curOp.Name
+nextOp.SystemAccount = curOp.SystemAccount
+nextOp.SigningKeys.Add(curOp.SubjectPublicKey())
+nextOpJWT, err := nextOp.Encode(newOpKP)
+if err != nil {
+  t.Fatal(err)
+}
+_ = nextOpJWT
 ```
