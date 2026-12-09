@@ -95,6 +95,27 @@ func serialize(v interface{}) (string, error) {
 	return encodeToString(j), nil
 }
 
+// v1Algorithms maps the JOSE header algorithm a v1 JWT carries to the nkeys
+// algorithm of its keys. v1 has one entry: "ed25519" is Ed25519.
+var v1Algorithms = map[string]nkeys.Alg{AlgorithmNkey: nkeys.AlgEd25519}
+
+// v1Issuer reports whether keys of algorithm alg may sign a v1 JWT: alg must
+// be the algorithm the v1 header names, and nkeys must be able to verify it.
+func v1Issuer(alg nkeys.Alg) bool {
+	return alg == v1Algorithms[AlgorithmNkey] && alg.CanVerify()
+}
+
+// v1Subject reports whether s may be the subject of a v1 JWT: a value that is
+// not a key, a key of the v1 header algorithm, or an X25519 curve key.
+func v1Subject(s string) bool {
+	switch alg := nkeys.Algorithm(s); alg {
+	case nkeys.AlgUnknown, v1Algorithms[AlgorithmNkey], nkeys.AlgX25519:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *ClaimsData) doEncode(header *Header, kp nkeys.KeyPair, claim Claims) (string, error) {
 	if header == nil {
 		return "", errors.New("header is required")
@@ -108,10 +129,10 @@ func (c *ClaimsData) doEncode(header *Header, kp nkeys.KeyPair, claim Claims) (s
 		return "", errors.New("subject is not set")
 	}
 
-	if kp.Algorithm() != nkeys.AlgEd25519 {
+	if !v1Issuer(kp.Algorithm()) {
 		return "", errors.New("v1compat only supports Ed25519 keys")
 	}
-	if nkeys.Algorithm(c.Subject).IsPostQuantum() {
+	if !v1Subject(c.Subject) {
 		return "", errors.New("v1compat only supports Ed25519 subjects")
 	}
 
@@ -217,10 +238,7 @@ func parseClaims(s string, target Claims) error {
 // Client code need to insure that the public key in the
 // claim is trusted.
 func (c *ClaimsData) Verify(payload string, sig []byte) bool {
-	if nkeys.Algorithm(c.Issuer) != nkeys.AlgEd25519 {
-		return false
-	}
-	if nkeys.Algorithm(c.Subject).IsPostQuantum() {
+	if !v1Issuer(nkeys.Algorithm(c.Issuer)) || !v1Subject(c.Subject) {
 		return false
 	}
 	// decode the public key
