@@ -295,10 +295,10 @@ func (ar *AuthorizationResponseClaims) updateVersion() {
 // Validate checks the generic and specific parts of the auth request jwt.
 func (ar *AuthorizationResponseClaims) Validate(vr *ValidationResults) {
 	if !nkeys.IsValidUserID(ar.Subject) {
-		vr.AddError("Subject must be a user public key")
+		vr.AddError("Subject %q must be a user ID", ar.Subject)
 	}
 	if !nkeys.IsValidServerID(ar.Audience) {
-		vr.AddError("Audience must be a server public key")
+		vr.AddError("Audience %q must be a server ID", ar.Audience)
 	}
 	if ar.Error == "" && ar.Jwt == "" {
 		vr.AddError("Error or Jwt is required")
@@ -307,7 +307,7 @@ func (ar *AuthorizationResponseClaims) Validate(vr *ValidationResults) {
 		vr.AddError("Only Error or Jwt can be set")
 	}
 	if ar.IssuerAccount != "" && !nkeys.IsValidAccountID(ar.IssuerAccount) {
-		vr.AddError("issuer_account is not an account public key")
+		vr.AddError("issuer_account %q is not an account ID", ar.IssuerAccount)
 	}
 	ar.ClaimsData.Validate(vr)
 }

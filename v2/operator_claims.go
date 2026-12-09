@@ -90,7 +90,7 @@ func (o *Operator) Validate(vr *ValidationResults) {
 	}
 	if o.SystemAccount != "" {
 		if !nkeys.IsValidAccountID(o.SystemAccount) {
-			vr.AddError("%s is not an account public key", o.SystemAccount)
+			vr.AddError("%q is not an account ID", o.SystemAccount)
 		}
 	}
 	if _, _, _, err := ParseServerVersion(o.AssertServerVersion); err != nil {
@@ -279,7 +279,7 @@ func (oc *OperatorClaims) Encode(pair nkeys.KeyPair) (string, error) {
 func (oc *OperatorClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
 	oc.Normalize()
 	if !nkeys.IsValidOperatorID(oc.Subject) {
-		return "", errors.New("expected subject to be an operator public key")
+		return "", fmt.Errorf("expected subject %q to be an operator ID", oc.Subject)
 	}
 	if err := validateSubjectPublicKey(oc.Subject, oc.PublicKey, nkeys.PrefixByteOperator); err != nil {
 		return "", encodePublicKeyError(err, "create the claims from the full operator public key, or call ChangeIdentity")
