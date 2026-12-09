@@ -21,18 +21,6 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// principalBound is implemented by claims whose principal key may differ from
-// the subject (an account's rotated public_key).
-type principalBound interface {
-	principalKeys() []string
-}
-
-// signingKeysBound is implemented by claims that list signing keys their
-// signer vouches for.
-type signingKeysBound interface {
-	signingKeyList() []string
-}
-
 // algorithmBindingIssue applies the monotonic algorithm rule to a claim: a
 // classical (Ed25519) signer cannot sign a post-quantum subject or principal
 // key, nor a claim listing post-quantum signing keys. signer is the signing
@@ -43,20 +31,13 @@ func algorithmBindingIssue(c Claims, signer nkeys.Alg) string {
 	if c == nil || signer.IsPostQuantum() {
 		return ""
 	}
-	pqPrincipal := nkeys.Algorithm(c.Claims().Subject).IsPostQuantum()
-	if p, ok := c.(principalBound); ok && !pqPrincipal {
-		for _, k := range p.principalKeys() {
-			if nkeys.Algorithm(k).IsPostQuantum() {
-				pqPrincipal = true
-				break
-			}
-		}
-	}
-	if pqPrincipal {
+	// only accounts have a principal key apart from the subject and signing keys
+	acct, _ := c.(*AccountClaims)
+	if nkeys.Algorithm(c.Claims().Subject).IsPostQuantum() || acct.hasPQPrincipal() {
 		return fmt.Sprintf("classical issuer cannot sign post-quantum %s", claimNoun(c))
 	}
-	if s, ok := c.(signingKeysBound); ok {
-		for _, k := range s.signingKeyList() {
+	if acct != nil {
+		for k := range acct.SigningKeys {
 			if nkeys.Algorithm(k).IsPostQuantum() {
 				return fmt.Sprintf("classical issuer cannot sign %s with post-quantum signing keys", claimNoun(c))
 			}
@@ -89,17 +70,28 @@ func checkAlgorithmBindings(c Claims, signer nkeys.Alg) error {
 	return nil
 }
 
-func (a *AccountClaims) principalKeys() []string {
-	if a.PublicKey == "" {
-		return nil
+// checkEncodeIdentity is the identity check shared by Encode: pubKeyErr from
+// the subject/public_key check (hint says how to set a missing key), then the
+// algorithm binding to pair.
+func checkEncodeIdentity(c Claims, pair nkeys.KeyPair, pubKeyErr error, hint string) error {
+	if pubKeyErr != nil {
+		return encodePublicKeyError(pubKeyErr, hint)
 	}
-	return []string{a.PublicKey}
+	if pair != nil {
+		return checkAlgorithmBindings(c, pair.Algorithm())
+	}
+	return nil
 }
 
-func (a *AccountClaims) signingKeyList() []string {
-	keys := make([]string, 0, len(a.SigningKeys))
-	for k := range a.SigningKeys {
-		keys = append(keys, k)
+// addIdentityErrors is the identity check shared by Validate: pubKeyErr from
+// the subject/public_key check, then the algorithm binding to the issuer.
+func addIdentityErrors(vr *ValidationResults, c Claims, pubKeyErr error) {
+	if pubKeyErr != nil {
+		vr.AddError("%s", pubKeyErr.Error())
 	}
-	return keys
+	if iss := c.Claims().Issuer; iss != "" {
+		if issue := algorithmBindingIssue(c, nkeys.Algorithm(iss)); issue != "" {
+			vr.AddError("%s", issue)
+		}
+	}
 }

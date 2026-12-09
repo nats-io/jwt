@@ -196,15 +196,9 @@ func (oc *OperatorClaims) ChangeIdentity(pub string) (*OperatorClaims, error) {
 	clone.Issuer = clone.Subject
 	clone.ID = ""
 	clone.IssuedAt = 0
-	if oc.SigningKeys != nil {
-		clone.SigningKeys = append(StringList(nil), oc.SigningKeys...)
-	}
-	if oc.OperatorServiceURLs != nil {
-		clone.OperatorServiceURLs = append(StringList(nil), oc.OperatorServiceURLs...)
-	}
-	if oc.Tags != nil {
-		clone.Tags = append(TagList(nil), oc.Tags...)
-	}
+	clone.SigningKeys = cloneStrings(oc.SigningKeys)
+	clone.OperatorServiceURLs = cloneStrings(oc.OperatorServiceURLs)
+	clone.Tags = cloneStrings(oc.Tags)
 	return &clone, nil
 }
 
@@ -226,12 +220,8 @@ func (oc *OperatorClaims) HasSigningKey(pubOrID string) bool {
 	if oc == nil || pubOrID == "" {
 		return false
 	}
-	for _, sk := range oc.SigningKeys {
-		if signingKeyMatches(sk, pubOrID) {
-			return true
-		}
-	}
-	return false
+	_, ok := oc.findSigningKey(pubOrID)
+	return ok
 }
 
 // ResolveKey resolves a canonical operator issuer ID to its full encoded NKey
@@ -248,8 +238,14 @@ func (oc *OperatorClaims) ResolveKey(issuerID string) (string, bool) {
 		}
 		return "", false
 	}
+	return oc.findSigningKey(issuerID)
+}
+
+// findSigningKey returns the first SigningKeys entry matching pubOrID (full
+// public key or canonical ID).
+func (oc *OperatorClaims) findSigningKey(pubOrID string) (string, bool) {
 	for _, sk := range oc.SigningKeys {
-		if signingKeyMatches(sk, issuerID) {
+		if signingKeyMatches(sk, pubOrID) {
 			return sk, true
 		}
 	}
@@ -281,15 +277,11 @@ func (oc *OperatorClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (strin
 	if !nkeys.IsValidOperatorID(oc.Subject) {
 		return "", fmt.Errorf("expected subject %q to be an operator ID", oc.Subject)
 	}
-	if err := validateSubjectPublicKey(oc.Subject, oc.PublicKey, nkeys.PrefixByteOperator); err != nil {
-		return "", encodePublicKeyError(err, "create the claims from the full operator public key, or call ChangeIdentity")
+	if err := checkEncodeIdentity(oc, pair, validateSubjectPublicKey(oc.Subject, oc.PublicKey, nkeys.PrefixByteOperator),
+		"create the claims from the full operator public key, or call ChangeIdentity"); err != nil {
+		return "", err
 	}
 	subIsPQ := nkeys.Algorithm(oc.Subject).IsPostQuantum()
-	if pair != nil {
-		if err := checkAlgorithmBindings(oc, pair.Algorithm()); err != nil {
-			return "", err
-		}
-	}
 	for _, sk := range oc.SigningKeys {
 		if nkeys.Algorithm(sk).IsPostQuantum() {
 			if !subIsPQ {
@@ -339,16 +331,8 @@ func (oc *OperatorClaims) Validate(vr *ValidationResults) {
 	oc.ClaimsData.Validate(vr)
 	oc.Operator.Validate(vr)
 	if oc.Subject != "" {
-		if err := validateSubjectPublicKey(oc.Subject, oc.PublicKey, nkeys.PrefixByteOperator); err != nil {
-			vr.AddError("%s", err.Error())
-		}
-		subIsPQ := nkeys.Algorithm(oc.Subject).IsPostQuantum()
-		if oc.Issuer != "" {
-			if issue := algorithmBindingIssue(oc, nkeys.Algorithm(oc.Issuer)); issue != "" {
-				vr.AddError("%s", issue)
-			}
-		}
-		if !subIsPQ {
+		addIdentityErrors(vr, oc, validateSubjectPublicKey(oc.Subject, oc.PublicKey, nkeys.PrefixByteOperator))
+		if !nkeys.Algorithm(oc.Subject).IsPostQuantum() {
 			for _, sk := range oc.SigningKeys {
 				if nkeys.Algorithm(sk).IsPostQuantum() {
 					vr.AddError("classical operator cannot have post-quantum signing keys")

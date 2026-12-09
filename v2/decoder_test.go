@@ -69,10 +69,7 @@ func TestBadType(t *testing.T) {
 	c := NewGenericClaims(publicKey(createUserNKey(t), t))
 	c.Data["foo"] = "bar"
 
-	token, err := c.doEncode(&h, kp, c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := buildRawToken(t, h, kp, c)
 
 	claim, err := DecodeGeneric(token)
 	if claim != nil {
@@ -98,16 +95,24 @@ func TestBadAlgo(t *testing.T) {
 	c := NewGenericClaims(publicKey(createUserNKey(t), t))
 	c.Data["foo"] = "bar"
 
-	if _, err := c.doEncode(&h, kp, c, nil); err == nil {
+	// encode cannot write an unknown algorithm; decode rejects one
+	if _, err := DecodeGeneric(buildRawToken(t, h, kp, c)); err == nil {
 		t.Fatal("expected an error due to bad algorithm")
 	}
 
-	h = Header{TokenTypeJwt, AlgorithmNkeyOld}
+	// encode never writes the legacy algorithm name
 	c = NewGenericClaims(publicKey(createUserNKey(t), t))
 	c.Data["foo"] = "bar"
-
-	if _, err := c.doEncode(&h, kp, c, nil); err == nil {
-		t.Fatal("expected an error due to bad algorithm")
+	token, err := c.Encode(kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr, err := parseHeaders(strings.Split(token, ".")[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hdr.Algorithm == AlgorithmNkeyOld || hdr.Algorithm != AlgorithmNkey {
+		t.Fatalf("expected %q header, got %q", AlgorithmNkey, hdr.Algorithm)
 	}
 }
 
@@ -121,10 +126,7 @@ func TestBadJWT(t *testing.T) {
 	c := NewGenericClaims(publicKey(createUserNKey(t), t))
 	c.Data["foo"] = "bar"
 
-	token, err := c.doEncode(&h, kp, c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := buildRawToken(t, h, kp, c)
 
 	chunks := strings.Split(token, ".")
 	badToken := fmt.Sprintf("%s.%s", chunks[0], chunks[1])
@@ -148,14 +150,18 @@ func TestBadSignature(t *testing.T) {
 	for algo, anErr := range map[string]string{
 		AlgorithmNkey: "claim failed V2 signature verification",
 	} {
-		h := Header{TokenTypeJwt, algo}
 		c := NewGenericClaims(publicKey(createUserNKey(t), t))
 		c.Data["foo"] = "bar"
 
-		token, err := c.doEncode(&h, kp, c, nil)
+		token, err := c.Encode(kp)
 		if err != nil {
 			t.Fatal(err)
 		}
+		hdr, err := parseHeaders(strings.Split(token, ".")[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		AssertEquals(algo, hdr.Algorithm, t)
 
 		token = token + "A"
 
@@ -303,8 +309,11 @@ func TestBadHeaderEncoding(t *testing.T) {
 
 func TestBadClaimsEncoding(t *testing.T) {
 	// the '=' will be illegal
-	c := GenericClaims{}
-	err := parseClaims("=hello=", &c)
+	kp := createAccountNKey(t)
+	token, err := NewGenericClaims(publicKey(kp, t)).Encode(kp)
+	AssertNoError(err, t)
+	chunks := strings.Split(token, ".")
+	_, err = DecodeGeneric(chunks[0] + ".=hello=." + chunks[2])
 	if err == nil {
 		t.Fatal("should have failed it is not encoded")
 	}
@@ -320,17 +329,24 @@ func TestBadHeaderJSON(t *testing.T) {
 
 func TestBadClaimsJSON(t *testing.T) {
 	payload := encodeToString([]byte("{foo: bar}"))
-	c := GenericClaims{}
-	err := parseClaims(payload, &c)
+	kp := createAccountNKey(t)
+	token, err := NewGenericClaims(publicKey(kp, t)).Encode(kp)
+	AssertNoError(err, t)
+	chunks := strings.Split(token, ".")
+	_, err = DecodeGeneric(chunks[0] + "." + payload + "." + chunks[2])
 	if err == nil {
 		t.Fatal("should have failed bad json")
 	}
 }
 
 func TestBadPublicKeyDecodeGeneric(t *testing.T) {
-	c := &GenericClaims{}
-	c.Issuer = "foo"
-	if ok := c.verify("foo", []byte("bar")); ok {
+	kp := createAccountNKey(t)
+	token := buildRawV2Token(t, AlgorithmNkey, kp, map[string]interface{}{
+		"iss":  "foo",
+		"sub":  publicKey(kp, t),
+		"nats": map[string]interface{}{"version": 2},
+	})
+	if _, err := DecodeGeneric(token); err == nil {
 		t.Fatal("Should have failed to verify")
 	}
 }
@@ -368,21 +384,23 @@ func TestClaimsStringIsJSON(t *testing.T) {
 }
 
 func TestDoEncodeNilHeader(t *testing.T) {
+	// encode always writes a header; a token without one must not decode
 	akp := createAccountNKey(t)
 	claims := NewGenericClaims(publicKey(akp, t))
-	_, err := claims.doEncode(nil, nil, claims, nil)
-	if err == nil {
-		t.Fatal("should have failed to encode")
+	token, err := claims.Encode(akp)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err.Error() != "header is required" {
-		t.Fatalf("unexpected error on encode: %v", err)
+	noHeader := token[strings.Index(token, "."):]
+	if _, err := DecodeGeneric(noHeader); err == nil {
+		t.Fatal("should have failed to decode a token without header")
 	}
 }
 
 func TestDoEncodeNilKeyPair(t *testing.T) {
 	akp := createAccountNKey(t)
 	claims := NewGenericClaims(publicKey(akp, t))
-	_, err := claims.doEncode(&Header{}, nil, claims, nil)
+	_, err := claims.encode(nil, claims, nil)
 	if err == nil {
 		t.Fatal("should have failed to encode")
 	}
@@ -495,10 +513,11 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 			t.Fatalf("expected ErrIssuerKeyRequired from DecodeGeneric for %s, got claim=%v err=%v", tc.joseAlg, c, err)
 		}
 
-		// Mismatched header algorithm on doEncode must fail.
-		_, err = gc.doEncode(&Header{TokenTypeJwt, AlgorithmNkey}, kp, gc, nil)
+		// a token with a header algorithm not matching the key must not decode.
+		forged := buildRawToken(t, Header{TokenTypeJwt, AlgorithmNkey}, kp, gc)
+		_, err = DecodeGenericWithKey(forged, publicKey(kp, t))
 		if !errors.Is(err, ErrAlgorithmMismatch) {
-			t.Fatalf("expected ErrAlgorithmMismatch when encoding %s with ed25519-nkey header, got: %v", tc.joseAlg, err)
+			t.Fatalf("expected ErrAlgorithmMismatch decoding %s token with ed25519-nkey header, got: %v", tc.joseAlg, err)
 		}
 	}
 

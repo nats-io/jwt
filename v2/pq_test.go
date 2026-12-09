@@ -693,9 +693,9 @@ func TestPQCrossLanguageVectors(t *testing.T) {
 			case AlgorithmNkey:
 				AssertTrue(ed25519.Verify(ed25519.PublicKey(rawPub), []byte(v.SigningInput), sigBytes), t)
 			case AlgorithmMLDSA44, AlgorithmMLDSA65, AlgorithmMLDSA87:
-				alg, ok := nkeyAlgForHeader(v.JoseAlg)
+				known, ok := lookupAlgorithm(v.JoseAlg)
 				AssertTrue(ok, t)
-				pk, err := mldsa.NewPublicKey(mldsaParamsForAlg(t, alg), rawPub)
+				pk, err := mldsa.NewPublicKey(mldsaParamsForAlg(t, known.nkey), rawPub)
 				AssertNoError(err, t)
 				AssertNoError(mldsa.Verify(pk, []byte(v.SigningInput), sigBytes, &mldsa.Options{Context: nkeys.ContextJWTV2}), t)
 				if err := mldsa.Verify(pk, []byte(v.SigningInput), sigBytes, nil); err == nil {

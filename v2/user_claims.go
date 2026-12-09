@@ -111,34 +111,8 @@ func (u *UserClaims) ChangeIdentity(pub string) (*UserClaims, error) {
 	setIdentity(&clone.Subject, &clone.PublicKey, pub)
 	clone.ID = ""
 	clone.IssuedAt = 0
-	if u.Tags != nil {
-		clone.Tags = append(TagList(nil), u.Tags...)
-	}
-	if u.AllowedConnectionTypes != nil {
-		clone.AllowedConnectionTypes = append(StringList(nil), u.AllowedConnectionTypes...)
-	}
-	if u.Src != nil {
-		clone.Src = append(CIDRList(nil), u.Src...)
-	}
-	if u.Times != nil {
-		clone.Times = append([]TimeRange(nil), u.Times...)
-	}
-	if u.Pub.Allow != nil {
-		clone.Pub.Allow = append(StringList(nil), u.Pub.Allow...)
-	}
-	if u.Pub.Deny != nil {
-		clone.Pub.Deny = append(StringList(nil), u.Pub.Deny...)
-	}
-	if u.Sub.Allow != nil {
-		clone.Sub.Allow = append(StringList(nil), u.Sub.Allow...)
-	}
-	if u.Sub.Deny != nil {
-		clone.Sub.Deny = append(StringList(nil), u.Sub.Deny...)
-	}
-	if u.Resp != nil {
-		r := *u.Resp
-		clone.Resp = &r
-	}
+	clone.Tags = cloneStrings(u.Tags)
+	clone.UserPermissionLimits = u.UserPermissionLimits.Clone()
 	return &clone, nil
 }
 
@@ -184,13 +158,9 @@ func (u *UserClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, er
 	if !nkeys.IsValidUserID(u.Subject) {
 		return "", fmt.Errorf("expected subject %q to be user ID", u.Subject)
 	}
-	if err := validateSubjectPublicKey(u.Subject, u.PublicKey, nkeys.PrefixByteUser); err != nil {
-		return "", encodePublicKeyError(err, "create the claims from the full user public key, or call ChangeIdentity")
-	}
-	if pair != nil {
-		if err := checkAlgorithmBindings(u, pair.Algorithm()); err != nil {
-			return "", err
-		}
+	if err := checkEncodeIdentity(u, pair, validateSubjectPublicKey(u.Subject, u.PublicKey, nkeys.PrefixByteUser),
+		"create the claims from the full user public key, or call ChangeIdentity"); err != nil {
+		return "", err
 	}
 	u.Type = UserClaim
 	return u.ClaimsData.encode(pair, u, fn)
@@ -230,14 +200,7 @@ func (u *UserClaims) Validate(vr *ValidationResults) {
 	u.ClaimsData.Validate(vr)
 	u.User.Validate(vr)
 	if u.Subject != "" {
-		if err := validateSubjectPublicKey(u.Subject, u.PublicKey, nkeys.PrefixByteUser); err != nil {
-			vr.AddError("%s", err.Error())
-		}
-		if u.Issuer != "" {
-			if issue := algorithmBindingIssue(u, nkeys.Algorithm(u.Issuer)); issue != "" {
-				vr.AddError("%s", issue)
-			}
-		}
+		addIdentityErrors(vr, u, validateSubjectPublicKey(u.Subject, u.PublicKey, nkeys.PrefixByteUser))
 	}
 	if u.IssuerAccount != "" && !nkeys.IsValidAccountID(u.IssuerAccount) {
 		vr.AddError("account_id %q is not an account ID", u.IssuerAccount)

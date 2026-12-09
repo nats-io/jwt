@@ -23,10 +23,9 @@ import (
 
 const All = "*"
 
+// normalizeRevocationKey turns a full public key into its ID; anything else
+// ("", All, IDs) is kept.
 func normalizeRevocationKey(pubOrID string) string {
-	if pubOrID == "" || pubOrID == All {
-		return pubOrID
-	}
 	if id, err := nkeys.IDFromPublicKey(pubOrID); err == nil {
 		return id
 	}
