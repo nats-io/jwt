@@ -61,11 +61,7 @@ func forge(t *testing.T, c Claims, cd *ClaimsData, kp nkeys.KeyPair) string {
 	case *UserClaims:
 		v.Type = UserClaim
 	}
-	alg, err := headerAlgForNKeyAlg(kp.Algorithm())
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok, err := cd.doEncode(&Header{TokenTypeJwt, alg}, kp, c, nil)
+	tok, err := cd.encode(kp, c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

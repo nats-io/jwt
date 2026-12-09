@@ -221,30 +221,36 @@ func TestClaimsCoreCoverage(t *testing.T) {
 	_, err = uc.ClaimsData.encode(nil, uc, nil)
 	AssertError(err, t)
 
-	// doEncode defensive checks
-	_, err = uc.doEncode(nil, accKP, uc, nil)
+	// encode defensive checks
+	// a token without header does not decode
+	okTok, err := NewUserClaims(usrPub).Encode(accKP)
+	AssertNoError(err, t)
+	_, err = DecodeUserClaims(okTok[strings.Index(okTok, "."):])
 	AssertError(err, t)
-	_, err = uc.doEncode(&Header{TokenTypeJwt, AlgorithmNkey}, nil, uc, nil)
+	_, err = uc.encode(nil, uc, nil)
 	AssertError(err, t)
 	other := NewUserClaims(usrPub)
-	_, err = uc.doEncode(&Header{TokenTypeJwt, AlgorithmNkey}, accKP, other, nil)
+	_, err = uc.encode(accKP, other, nil)
 	AssertError(err, t)
 
 	emptySub := &UserClaims{}
-	_, err = emptySub.doEncode(&Header{TokenTypeJwt, AlgorithmNkey}, accKP, emptySub, nil)
+	_, err = emptySub.encode(accKP, emptySub, nil)
 	AssertError(err, t)
 
-	_, err = uc.doEncode(&Header{TokenTypeJwt, AlgorithmNkeyOld}, accKP, uc, nil)
+	// encode writes the v2 ed25519 name, never the legacy one
+	okHdr, err := parseHeaders(strings.Split(okTok, ".")[0])
+	AssertNoError(err, t)
+	AssertEquals(AlgorithmNkey, okHdr.Algorithm, t)
+
+	_, err = uc.encode(curveKP, uc, nil)
 	AssertError(err, t)
 
-	_, err = uc.doEncode(&Header{TokenTypeJwt, AlgorithmNkey}, curveKP, uc, nil)
-	AssertError(err, t)
-
-	_, err = uc.doEncode(&Header{TokenTypeJwt, AlgorithmMLDSA44}, accKP, uc, nil)
+	// a ML-DSA-44 header on an ed25519-signed token does not decode
+	_, err = DecodeUserClaims(buildRawToken(t, Header{TokenTypeJwt, AlgorithmMLDSA44}, accKP, NewUserClaims(usrPub)))
 	AssertTrue(errors.Is(err, ErrAlgorithmMismatch), t)
 
 	// Wrong expected prefix (User key signing UserClaims, which expects Account)
-	_, err = uc.doEncode(&Header{TokenTypeJwt, AlgorithmNkey}, usrKP, uc, nil)
+	_, err = uc.encode(usrKP, uc, nil)
 	AssertError(err, t)
 
 	// External SignFn error
@@ -272,19 +278,28 @@ func TestClaimsCoreCoverage(t *testing.T) {
 	_, err = serialize(make(chan int))
 	AssertError(err, t)
 
-	// ClaimsData.verify coverage
-	badIssuer := &ClaimsData{Issuer: "not-a-key"}
-	AssertFalse(badIssuer.verify("payload", make([]byte, 64)), t)
-
+	// issuer signature verification coverage (via decode)
 	accPub := publicKey(accKP, t)
-	goodIssuer := &ClaimsData{Issuer: accPub}
-	sig, err := accKP.Sign([]byte("payload"))
-	AssertNoError(err, t)
-	AssertTrue(goodIssuer.verify("payload", sig), t)
-	AssertFalse(goodIssuer.verify("tampered", sig), t)
+	badIssuerTok := buildRawV2Token(t, AlgorithmNkey, accKP, map[string]interface{}{
+		"iss":  "not-a-key",
+		"sub":  accPub,
+		"nats": map[string]interface{}{"version": 2},
+	})
+	_, err = DecodeGeneric(badIssuerTok)
+	AssertError(err, t)
 
-	// parseHeaders & expectedSigLenForAlgorithm edge cases
-	_, ok := expectedSigLenForAlgorithm("RS256")
+	goodTok, err := NewGenericClaims(accPub).Encode(accKP)
+	AssertNoError(err, t)
+	_, err = DecodeGeneric(goodTok)
+	AssertNoError(err, t)
+	goodChunks := strings.Split(goodTok, ".")
+	tamperedPayload, err := serialize(map[string]interface{}{"iss": accPub, "sub": "tampered", "nats": map[string]interface{}{"version": 2}})
+	AssertNoError(err, t)
+	_, err = DecodeGeneric(goodChunks[0] + "." + tamperedPayload + "." + goodChunks[2])
+	AssertError(err, t)
+
+	// parseHeaders & lookupAlgorithm edge cases
+	_, ok := lookupAlgorithm("RS256")
 	AssertFalse(ok, t)
 	_, err = parseHeaders(encodeToString([]byte(`{"typ":123,"alg":"ed25519-nkey"}`)))
 	AssertError(err, t)

@@ -204,31 +204,33 @@ func (sk SigningKeys) Keys() []string {
 	return keys
 }
 
+// find returns the map key for k (full public key or canonical key ID): an
+// exact entry first, else a public key whose ID is k.
+func (sk SigningKeys) find(k string) (string, bool) {
+	if _, ok := sk[k]; ok {
+		return k, true
+	}
+	for pub := range sk {
+		if nkeys.MatchPublicKeyToID(pub, k) == nil {
+			return pub, true
+		}
+	}
+	return "", false
+}
+
 // GetScope returns the Scope associated with k (which may be a full public key
 // or canonical key ID), or nil if unscoped.
 func (sk SigningKeys) GetScope(k string) (Scope, bool) {
-	if v, ok := sk[k]; ok {
-		return v, true
-	}
-	for pub, v := range sk {
-		if nkeys.MatchPublicKeyToID(pub, k) == nil {
-			return v, true
-		}
+	if pub, ok := sk.find(k); ok {
+		return sk[pub], true
 	}
 	return nil, false
 }
 
 // Contains reports whether k (full public key or canonical key ID) is present.
 func (sk SigningKeys) Contains(k string) bool {
-	if _, ok := sk[k]; ok {
-		return true
-	}
-	for pub := range sk {
-		if nkeys.MatchPublicKeyToID(pub, k) == nil {
-			return true
-		}
-	}
-	return false
+	_, ok := sk.find(k)
+	return ok
 }
 
 func (sk SigningKeys) Add(keys ...string) {
@@ -244,9 +246,8 @@ func (sk SigningKeys) AddScopedSigner(s Scope) {
 // Remove deletes each key (full public key or canonical key ID) from SigningKeys.
 func (sk SigningKeys) Remove(keys ...string) {
 	for _, k := range keys {
-		delete(sk, k)
 		for pub := range sk {
-			if nkeys.MatchPublicKeyToID(pub, k) == nil {
+			if signingKeyMatches(pub, k) {
 				delete(sk, pub)
 			}
 		}

@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nkeys"
 )
@@ -134,4 +135,27 @@ func encode(c Claims, kp nkeys.KeyPair, t *testing.T) string {
 		t.Fatal("error encoding claim", err)
 	}
 	return s
+}
+
+// buildRawToken signs c under header h with kp without the encode checks, so
+// decode can be exercised on headers encode never writes.
+func buildRawToken(t *testing.T, h Header, kp nkeys.KeyPair, c Claims) string {
+	t.Helper()
+	cd := c.Claims()
+	id, err := kp.ID()
+	AssertNoError(err, t)
+	cd.Issuer = id
+	cd.IssuedAt = time.Now().UTC().Unix()
+	cd.ID = ""
+	cd.ID, err = cd.hash()
+	AssertNoError(err, t)
+	c.updateVersion()
+	hs, err := serialize(&h)
+	AssertNoError(err, t)
+	p, err := serialize(c)
+	AssertNoError(err, t)
+	toSign := hs + "." + p
+	sig, err := signJWTBytes(kp, []byte(toSign))
+	AssertNoError(err, t)
+	return toSign + "." + encodeToString(sig)
 }

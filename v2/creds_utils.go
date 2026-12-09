@@ -30,6 +30,16 @@ import (
 // Self-verifying tokens (including all classical Ed25519 JWTs) are verified;
 // non-self-verifying PQ child tokens are parsed once and checked structurally.
 func DecorateJWT(jwtString string) ([]byte, error) {
+	gc, err := verifiedOrParsedClaims(jwtString)
+	if err != nil {
+		return nil, err
+	}
+	return formatJwt(string(gc.ClaimType()), jwtString)
+}
+
+// verifiedOrParsedClaims verifies a self-verifying token; a token that needs
+// its issuer key to verify is returned parsed but unverified.
+func verifiedOrParsedClaims(jwtString string) (Claims, error) {
 	ut, err := ParseUnverified(jwtString)
 	if err != nil {
 		return nil, err
@@ -41,7 +51,7 @@ func DecorateJWT(jwtString string) ([]byte, error) {
 		}
 		gc = ut.UnverifiedClaims()
 	}
-	return formatJwt(string(gc.ClaimType()), jwtString)
+	return gc, nil
 }
 
 func formatJwt(kind string, jwtString string) ([]byte, error) {
@@ -135,16 +145,9 @@ var anyPEMBlockRE = regexp.MustCompile(`(?i)[-]{3,}\s*BEGIN\b`)
 // including subject/public_key binding. Use FormatUserConfigWithKey to also
 // verify a post-quantum user JWT signature against the issuing account key.
 func FormatUserConfig(jwtString string, seed []byte) ([]byte, error) {
-	ut, err := ParseUnverified(jwtString)
+	gc, err := verifiedOrParsedClaims(jwtString)
 	if err != nil {
 		return nil, err
-	}
-	gc, err := ut.Verify(nil)
-	if err != nil {
-		if !errors.Is(err, ErrIssuerKeyRequired) {
-			return nil, err
-		}
-		gc = ut.UnverifiedClaims()
 	}
 	return formatUserConfigFromClaims(gc, jwtString, seed)
 }
@@ -160,9 +163,7 @@ func FormatUserConfigWithKey(jwtString string, seed []byte, issuerPublicKey stri
 }
 
 func formatUserConfigFromClaims(gc Claims, jwtString string, seed []byte) ([]byte, error) {
-	if gc.ClaimType() != UserClaim {
-		return nil, fmt.Errorf("%q cannot be serialized as a user config", string(gc.ClaimType()))
-	}
+	// decode only yields UserClaims for type "user"
 	uc, ok := gc.(*UserClaims)
 	if !ok {
 		return nil, fmt.Errorf("%q cannot be serialized as a user config", string(gc.ClaimType()))

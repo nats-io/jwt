@@ -60,107 +60,77 @@ var (
 	ErrAlgorithmNotAllowed = errors.New("jwt: algorithm not allowed")
 )
 
+// jwtAlgorithm describes a JOSE algorithm name this library knows.
+type jwtAlgorithm struct {
+	header  string
+	nkey    nkeys.Alg
+	sigLen  int
+	signing bool // emitted when encoding
+}
+
+// jwtAlgorithms in AllowedAlgorithms order.
+var jwtAlgorithms = []jwtAlgorithm{
+	{AlgorithmMLDSA44, nkeys.AlgMLDSA44, 2420, true},
+	{AlgorithmMLDSA65, nkeys.AlgMLDSA65, 3309, true},
+	{AlgorithmMLDSA87, nkeys.AlgMLDSA87, 4627, true},
+	{AlgorithmNkey, nkeys.AlgEd25519, 64, true},
+	{AlgorithmNkeyOld, nkeys.AlgEd25519, 64, false},
+}
+
+// lookupAlgorithm finds a JOSE algorithm name. ML-DSA names match exact case
+// (RFC 9964); Ed25519 names match case-insensitively.
+func lookupAlgorithm(alg string) (jwtAlgorithm, bool) {
+	lower := strings.ToLower(alg)
+	for _, a := range jwtAlgorithms {
+		if a.header == alg || (!a.nkey.IsPostQuantum() && a.header == lower) {
+			return a, true
+		}
+	}
+	return jwtAlgorithm{}, false
+}
+
 // AllowedAlgorithms returns a fresh copy of all JOSE algorithm names accepted
 // by this library for decoding and verification.
 func AllowedAlgorithms() []string {
-	return []string{
-		AlgorithmMLDSA44,
-		AlgorithmMLDSA65,
-		AlgorithmMLDSA87,
-		AlgorithmNkey,
-		AlgorithmNkeyOld,
+	algs := make([]string, 0, len(jwtAlgorithms))
+	for _, a := range jwtAlgorithms {
+		algs = append(algs, a.header)
 	}
+	return algs
 }
 
 // SigningAlgorithms returns a fresh copy of all JOSE algorithm names emitted
 // when encoding v2 JWTs.
 func SigningAlgorithms() []string {
-	return []string{
-		AlgorithmMLDSA44,
-		AlgorithmMLDSA65,
-		AlgorithmMLDSA87,
-		AlgorithmNkey,
+	var algs []string
+	for _, a := range jwtAlgorithms {
+		if a.signing {
+			algs = append(algs, a.header)
+		}
 	}
+	return algs
 }
 
 // IsAllowedAlgorithm reports whether alg is an allowed JOSE algorithm name.
 // ML-DSA algorithms require exact case per RFC 9964; legacy Ed25519 names are
 // matched case-insensitively for backward compatibility.
 func IsAllowedAlgorithm(alg string) bool {
-	_, ok := nkeyAlgForHeader(alg)
+	_, ok := lookupAlgorithm(alg)
 	return ok
 }
 
 func isPostQuantumAlgorithm(alg string) bool {
-	switch alg {
-	case AlgorithmMLDSA44, AlgorithmMLDSA65, AlgorithmMLDSA87:
-		return true
-	default:
-		return false
-	}
-}
-
-func canonicalHeaderAlg(alg string) (string, bool) {
-	switch alg {
-	case AlgorithmMLDSA44, AlgorithmMLDSA65, AlgorithmMLDSA87:
-		return alg, true
-	}
-	lower := strings.ToLower(alg)
-	switch lower {
-	case AlgorithmNkey, AlgorithmNkeyOld:
-		return lower, true
-	default:
-		return "", false
-	}
-}
-
-func nkeyAlgForHeader(alg string) (nkeys.Alg, bool) {
-	switch alg {
-	case AlgorithmMLDSA44:
-		return nkeys.AlgMLDSA44, true
-	case AlgorithmMLDSA65:
-		return nkeys.AlgMLDSA65, true
-	case AlgorithmMLDSA87:
-		return nkeys.AlgMLDSA87, true
-	}
-	switch strings.ToLower(alg) {
-	case AlgorithmNkey, AlgorithmNkeyOld:
-		return nkeys.AlgEd25519, true
-	default:
-		return nkeys.AlgUnknown, false
-	}
+	a, ok := lookupAlgorithm(alg)
+	return ok && a.nkey.IsPostQuantum()
 }
 
 func headerAlgForNKeyAlg(alg nkeys.Alg) (string, error) {
-	switch alg {
-	case nkeys.AlgEd25519:
-		return AlgorithmNkey, nil
-	case nkeys.AlgMLDSA44:
-		return AlgorithmMLDSA44, nil
-	case nkeys.AlgMLDSA65:
-		return AlgorithmMLDSA65, nil
-	case nkeys.AlgMLDSA87:
-		return AlgorithmMLDSA87, nil
-	default:
-		return "", fmt.Errorf("unsupported signing key algorithm %q", alg)
+	for _, a := range jwtAlgorithms {
+		if a.signing && a.nkey == alg {
+			return a.header, nil
+		}
 	}
-}
-
-func expectedSigLenForAlgorithm(alg string) (int, bool) {
-	switch alg {
-	case AlgorithmMLDSA44:
-		return 2420, true
-	case AlgorithmMLDSA65:
-		return 3309, true
-	case AlgorithmMLDSA87:
-		return 4627, true
-	}
-	switch strings.ToLower(alg) {
-	case AlgorithmNkey, AlgorithmNkeyOld:
-		return 64, true
-	default:
-		return 0, false
-	}
+	return "", fmt.Errorf("unsupported signing key algorithm %q", alg)
 }
 
 // Header is a JWT Jose Header

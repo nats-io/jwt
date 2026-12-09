@@ -436,13 +436,9 @@ func (a *AccountClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string,
 	if !nkeys.IsValidAccountID(a.Subject) {
 		return "", errors.New("expected subject to be an account public key or ID")
 	}
-	if err := validateAccountPublicKey(a.Subject, a.PublicKey); err != nil {
-		return "", encodePublicKeyError(err, "create the claims from the full account public key, or call SetPrincipal")
-	}
-	if pair != nil {
-		if err := checkAlgorithmBindings(a, pair.Algorithm()); err != nil {
-			return "", err
-		}
+	if err := checkEncodeIdentity(a, pair, validateAccountPublicKey(a.Subject, a.PublicKey),
+		"create the claims from the full account public key, or call SetPrincipal"); err != nil {
+		return "", err
 	}
 	principalID := a.PrincipalID()
 	for k, scope := range a.SigningKeys {
@@ -500,14 +496,7 @@ func (a *AccountClaims) Validate(vr *ValidationResults) {
 	a.Account.Validate(a, vr)
 
 	if a.Subject != "" {
-		if err := validateAccountPublicKey(a.Subject, a.PublicKey); err != nil {
-			vr.AddError("%s", err.Error())
-		}
-		if a.Issuer != "" {
-			if issue := algorithmBindingIssue(a, nkeys.Algorithm(a.Issuer)); issue != "" {
-				vr.AddError("%s", issue)
-			}
-		}
+		addIdentityErrors(vr, a, validateAccountPublicKey(a.Subject, a.PublicKey))
 		principalID := a.PrincipalID()
 		for sk := range a.SigningKeys {
 			if principalID != "" && (sk == principalID || nkeys.MatchPublicKeyToID(sk, principalID) == nil) {
@@ -650,15 +639,7 @@ func (a *AccountClaims) ResolveKey(issuerID string) (string, bool) {
 		}
 		return "", false
 	}
-	if _, ok := a.SigningKeys[issuerID]; ok {
-		return issuerID, true
-	}
-	for sk := range a.SigningKeys {
-		if nkeys.MatchPublicKeyToID(sk, issuerID) == nil {
-			return sk, true
-		}
-	}
-	return "", false
+	return a.SigningKeys.find(issuerID)
 }
 
 // DidSign checks whether the claim was issued by an authorized signer of this
@@ -686,41 +667,28 @@ func (a *AccountClaims) DidSignWithStrict(c Claims, operatorStrict bool) bool {
 		return false
 	}
 	pid := a.PrincipalID()
-	effectiveStrict := operatorStrict || a.StrictSigningKeyUsage
-	var (
-		issuerAcc  string
-		hasIssAcct bool
-	)
+	var issuerAcc string
 	switch cl := c.(type) {
 	case *UserClaims:
 		issuerAcc = cl.IssuerAccount
-		hasIssAcct = true
 	case *ActivationClaims:
 		issuerAcc = cl.IssuerAccount
-		hasIssAcct = true
 	case *AuthorizationResponseClaims:
 		issuerAcc = cl.IssuerAccount
-		hasIssAcct = true
 	case *AccountClaims:
 		return cl.Subject == a.Subject && pid != "" && issuer == pid
 	default:
 		return false
 	}
-	if hasIssAcct {
-		accountMatch := (issuerAcc == "" && issuer == a.Subject) || issuerAcc == a.Subject
-		if !accountMatch {
-			return false
-		}
-		if a.SigningKeys.Contains(issuer) {
-			// Guard against a malformed claim listing PrincipalID in SigningKeys.
-			if effectiveStrict && pid != "" && issuer == pid {
-				return false
-			}
-			return true
-		}
-		return !effectiveStrict && pid != "" && issuer == pid
+	if issuerAcc != a.Subject && (issuerAcc != "" || issuer != a.Subject) {
+		return false
 	}
-	return false
+	// the principal signs unless strict; this also rejects a malformed claim
+	// listing the principal in SigningKeys under strict.
+	if pid != "" && issuer == pid {
+		return !(operatorStrict || a.StrictSigningKeyUsage)
+	}
+	return a.SigningKeys.Contains(issuer)
 }
 
 // Revoke enters a revocation by public key using time.Now().

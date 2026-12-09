@@ -119,36 +119,19 @@ func (i *Import) validateForAccountID(acctID string, resolve KeyResolver, vr *Va
 	var act *ActivationClaims
 
 	if i.Token != "" {
-		ut, perr := ParseUnverified(i.Token)
-		if perr != nil {
-			vr.AddError("import %q contains an invalid activation token", i.Subject)
-		} else if resolve != nil {
-			verified, verr := ut.Verify(resolve, opts...)
-			if verr != nil {
-				vr.AddError("import %q contains an invalid activation token", i.Subject)
-			} else if a, ok := verified.(*ActivationClaims); ok {
-				act = a
-			} else {
-				vr.AddError("import %q contains an invalid activation token", i.Subject)
-			}
-		} else {
-			verified, verr := ut.Verify(nil, opts...)
-			if verr == nil {
-				if a, ok := verified.(*ActivationClaims); ok {
-					act = a
-				} else {
-					vr.AddError("import %q contains an invalid activation token", i.Subject)
-				}
-			} else if errors.Is(verr, ErrIssuerKeyRequired) {
-				if a, ok := ut.UnverifiedClaims().(*ActivationClaims); ok {
-					act = a
+		if ut, err := ParseUnverified(i.Token); err == nil {
+			verified, err := ut.Verify(resolve, opts...)
+			if err == nil {
+				act, _ = verified.(*ActivationClaims)
+			} else if resolve == nil && errors.Is(err, ErrIssuerKeyRequired) {
+				// without a resolver a post-quantum token cannot be verified here
+				if act, _ = ut.UnverifiedClaims().(*ActivationClaims); act != nil {
 					vr.AddWarning("import %q activation token signature was not verified (issuer key required)", i.Subject)
-				} else {
-					vr.AddError("import %q contains an invalid activation token", i.Subject)
 				}
-			} else {
-				vr.AddError("import %q contains an invalid activation token", i.Subject)
 			}
+		}
+		if act == nil {
+			vr.AddError("import %q contains an invalid activation token", i.Subject)
 		}
 	}
 
