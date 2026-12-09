@@ -599,7 +599,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 	legacySig, err := edKP.Sign([]byte(v2Pay))
 	AssertNoError(err, t)
 	if _, err := DecodeGeneric(legacyHdr + "." + v2Pay + "." + encodeToString(legacySig)); err == nil {
-		t.Fatal("expected DecodeGeneric to reject legacy ed25519 header with version 2")
+		t.Fatal("expected DecodeGeneric to reject legacy ed25519 header with version 2 signed over the payload only")
 	}
 
 	// Reject header/issuer algorithm mismatch (ML-DSA-44 header with Ed25519 issuer).
@@ -842,4 +842,73 @@ func TestParseUnverifiedAndParentResolvedVerify(t *testing.T) {
 	AssertEquals(apub, resolved, t)
 	_, ok = ac.ResolveKey("AUNKNOWN")
 	AssertFalse(ok, t)
+}
+
+// A version 2 token with the legacy "ed25519" header, signed over
+// header.payload, decodes as v2 Ed25519, as release v2.8.3 decoded it.
+func TestDecodeLegacyEd25519HeaderOnV2Token(t *testing.T) {
+	akp := createAccountNKey(t)
+	apk := publicKey(akp, t)
+	ukp := createUserNKey(t)
+	uc := NewUserClaims(publicKey(ukp, t))
+	uc.Name = "legacy-header"
+	uc.Issuer = apk
+	uc.IssuedAt = time.Now().Unix()
+	uc.Type = UserClaim
+	uc.Version = 2
+	payload, err := json.Marshal(uc)
+	AssertNoError(err, t)
+	h := encodeToString([]byte(`{"typ":"JWT","alg":"ed25519"}`))
+	encodedPayload := encodeToString(payload)
+	signing := h + "." + encodedPayload
+	sig, err := akp.Sign([]byte(signing))
+	AssertNoError(err, t)
+	tok := signing + "." + encodeToString(sig)
+
+	back, err := DecodeUserClaims(tok)
+	AssertNoError(err, t)
+	AssertEquals(back.Name, "legacy-header", t)
+	AssertEquals(back.Issuer, apk, t)
+	vr := CreateValidationResults()
+	back.Validate(vr)
+	AssertTrue(len(vr.Errors()) == 0, t)
+
+	gc, err := DecodeGeneric(tok)
+	AssertNoError(err, t)
+	AssertEquals(gc.Name, "legacy-header", t)
+	AssertEquals(gc.Issuer, apk, t)
+
+	// Allowlist enforcement still distinguishes "ed25519" from "ed25519-nkey".
+	if _, err := DecodeWithOptions(tok, WithAllowedAlgorithms(AlgorithmNkey)); !errors.Is(err, ErrAlgorithmNotAllowed) {
+		t.Fatalf("expected ErrAlgorithmNotAllowed for legacy header under %q allowlist, got %v", AlgorithmNkey, err)
+	}
+	if _, err := DecodeWithOptions(tok, WithAllowedAlgorithms(AlgorithmNkeyOld)); err != nil {
+		t.Fatalf("expected legacy header to succeed under %q allowlist, got %v", AlgorithmNkeyOld, err)
+	}
+
+	// The same token signed over the base64url payload chunk only (v1 style) does not verify.
+	v1Sig, err := akp.Sign([]byte(encodedPayload))
+	AssertNoError(err, t)
+	v1StyledTok := signing + "." + encodeToString(v1Sig)
+	if _, err := DecodeUserClaims(v1StyledTok); err == nil {
+		t.Fatal("expected a v2 legacy-header token signed over the payload only to fail DecodeUserClaims")
+	}
+	if _, err := DecodeGeneric(v1StyledTok); err == nil {
+		t.Fatal("expected a v2 legacy-header token signed over the payload only to fail DecodeGeneric")
+	}
+
+	// The legacy name still means Ed25519: an ML-DSA issuer cannot use it.
+	pqKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqID, err := pqKP.ID()
+	AssertNoError(err, t)
+	uc.Issuer = pqID
+	payload, err = json.Marshal(uc)
+	AssertNoError(err, t)
+	signing = h + "." + encodeToString(payload)
+	sig, err = pqKP.SignWithContext([]byte(signing), nkeys.ContextJWTV2)
+	AssertNoError(err, t)
+	if _, err := DecodeUserClaims(signing + "." + encodeToString(sig)); !errors.Is(err, ErrAlgorithmMismatch) {
+		t.Fatalf("expected ErrAlgorithmMismatch for a legacy header with an ML-DSA issuer, got %v", err)
+	}
 }

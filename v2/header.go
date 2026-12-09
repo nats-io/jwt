@@ -34,7 +34,7 @@ const (
 	// it is RECOMMENDED that "JWT" always be spelled using uppercase characters for compatibility
 	TokenTypeJwt = "JWT"
 
-	// AlgorithmNkeyOld is the legacy v1 Ed25519 algorithm identifier (decode-only).
+	// AlgorithmNkeyOld is the legacy Ed25519 algorithm identifier (decode-only; accepted on v1 and v2 tokens).
 	AlgorithmNkeyOld = "ed25519"
 	// AlgorithmNkey is the v2 Ed25519 algorithm identifier.
 	AlgorithmNkey = AlgorithmNkeyOld + "-nkey"
