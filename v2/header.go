@@ -80,9 +80,8 @@ var jwtAlgorithms = []jwtAlgorithm{
 // lookupAlgorithm finds a JOSE algorithm name. ML-DSA names match exact case
 // (RFC 9964); Ed25519 names match case-insensitively.
 func lookupAlgorithm(alg string) (jwtAlgorithm, bool) {
-	lower := strings.ToLower(alg)
 	for _, a := range jwtAlgorithms {
-		if a.header == alg || (!a.nkey.IsPostQuantum() && a.header == lower) {
+		if a.header == alg || (!a.nkey.IsPostQuantum() && strings.EqualFold(a.header, alg)) {
 			return a, true
 		}
 	}
