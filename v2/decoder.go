@@ -554,10 +554,6 @@ func (e *parsedEnvelope) selfVerifyKey() string {
 		if c.Server.PublicKey != "" {
 			return c.Server.PublicKey
 		}
-	case *RotationClaims:
-		if c.IssuerPublicKey != "" {
-			return c.IssuerPublicKey
-		}
 	}
 	return ""
 }
@@ -635,55 +631,6 @@ func (e *parsedEnvelope) checkClaimBindings() error {
 			}
 		} else if c.Server.PublicKey != "" && c.Server.PublicKey != c.Issuer {
 			return errors.New("server_id.public_key does not match classical server issuer")
-		}
-	case *RotationClaims:
-		if e.isV1 || e.version < libVersion {
-			return errors.New("rotation claims require v2 JWT format")
-		}
-		if c.Expires <= 0 {
-			return errors.New("rotation claim requires a bounded expiration (exp)")
-		}
-		if !isValidTokenDigest(c.Prev) {
-			return errors.New("rotation claim requires a valid sha256 hex digest in prev")
-		}
-		hasAcc := c.AccountJWT != ""
-		hasOp := c.OperatorJWT != ""
-		if hasAcc == hasOp {
-			return errors.New("rotation claim must embed exactly one of account_jwt or operator_jwt")
-		}
-		if hasAcc {
-			if !nkeys.IsValidAccountID(c.Subject) {
-				return errors.New("account rotation subject must be a valid account ID")
-			}
-			if !nkeys.IsValidAccountID(c.Issuer) {
-				return errors.New("account rotation issuer must be a valid account ID")
-			}
-			if !nkeys.IsValidOperatorID(c.Audience) || !nkeys.Algorithm(c.Audience).IsPostQuantum() {
-				return errors.New("account rotation claim requires a post-quantum operator ID in audience")
-			}
-		} else {
-			if !nkeys.IsValidOperatorID(c.Subject) {
-				return errors.New("operator rotation subject must be a valid operator ID")
-			}
-			if !nkeys.IsValidOperatorID(c.Issuer) {
-				return errors.New("operator rotation issuer must be a valid operator ID")
-			}
-			if c.Issuer != c.Subject {
-				return errors.New("operator rotation issuer must match subject")
-			}
-			if c.KeepPreviousSigningKey {
-				return errors.New("keep_previous_signing_key is only valid for account rotations")
-			}
-		}
-		if issuerIsPQ {
-			if c.IssuerPublicKey == "" {
-				return errors.New("post-quantum rotation claim requires issuer_public_key")
-			}
-			if err := nkeys.MatchPublicKeyToID(c.IssuerPublicKey, c.Issuer); err != nil {
-				return fmt.Errorf("rotation issuer_public_key does not match issuer ID: %w", err)
-			}
-		} else if c.IssuerPublicKey != "" && c.IssuerPublicKey != c.Issuer {
-			return errors.New("rotation issuer_public_key does not match classical issuer")
 		}
 	}
 	return nil
@@ -806,8 +753,6 @@ func loadClaims(data []byte) (int, Claims, error) {
 		claim, err = loadAuthorizationRequest(data, id.Version())
 	case AuthorizationResponseClaim:
 		claim, err = loadAuthorizationResponse(data, id.Version())
-	case RotationClaim:
-		claim, err = loadRotation(data, id.Version())
 	case "cluster":
 		return -1, nil, errors.New("ClusterClaims are not supported")
 	case "server":

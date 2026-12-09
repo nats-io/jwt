@@ -394,7 +394,6 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 	acc44Pub, _ := acc44.PublicKey()
 	acc44ID, _ := acc44.ID()
 	acc44SKPub, _ := acc44SK.PublicKey()
-	acc87Pub, _ := acc87.PublicKey()
 	acc87ID, _ := acc87.ID()
 	usr44Pub, _ := usr44.PublicKey()
 	usr44ID, _ := usr44.ID()
@@ -426,32 +425,8 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 	AssertNoError(err, t)
 	valid = append(valid, makeValidVector(t, "operator-mldsa87-self", OperatorClaim, true, op87Seed, op87, nkeys.PrefixByteOperator, oc87Tok, op87ID, op87Pub))
 
-	// 4. Migrated Account (immutable classical sub = accEdPub, rotated PQ principal public_key = acc44Pub, legacy accEdPub in signing_keys, PQ scoped signing key).
+	// 4. Published migrated Account signed by ML-DSA-44 Operator (sub = accEdPub, public_key = acc44Pub, legacy accEdPub in signing_keys, PQ scoped signing key).
 	now := time.Now().UTC().Unix()
-	origAC := NewAccountClaims(accEdPub)
-	origAC.Name = "APP-MIGRATED"
-	origACTok, err := origAC.Encode(opEd)
-	AssertNoError(err, t)
-
-	csrAC := NewAccountClaims(accEdPub)
-	csrAC.Name = "APP-MIGRATED"
-	csrAC.PublicKey = acc44Pub
-	csrACTok, err := csrAC.Encode(acc44)
-	AssertNoError(err, t)
-
-	// 5. Off-runtime RotationClaims Ed25519 -> ML-DSA-44 (proving consent from accEd and embedding self-signed csrAC).
-	rotEdTo44 := NewAccountRotationClaims(accEdPub)
-	rotEdTo44.Audience = op44ID
-	rotEdTo44.Prev = TokenDigest(origACTok)
-	rotEdTo44.AccountJWT = csrACTok
-	rotEdTo44.KeepPreviousSigningKey = true
-	rotEdTo44.NotBefore = now - 60
-	rotEdTo44.Expires = now + 86400
-	rotEdTo44Tok, err := rotEdTo44.Encode(accEd)
-	AssertNoError(err, t)
-	valid = append(valid, makeValidVector(t, "rotation-ed25519-to-mldsa44", RotationClaim, true, accEdSeed, accEd, nkeys.PrefixByteAccount, rotEdTo44Tok, accEdPub, ""))
-
-	// 6. Published migrated Account signed by ML-DSA-44 Operator (sub = accEdPub, public_key = acc44Pub, legacy accEdPub in signing_keys, PQ scoped signing key).
 	ac44 := NewAccountClaims(accEdPub)
 	ac44.Name = "APP-MIGRATED"
 	ac44.PublicKey = acc44Pub
@@ -466,22 +441,7 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 	AssertNoError(err, t)
 	valid = append(valid, makeValidVector(t, "account-mldsa44-migrated", AccountClaim, false, op44Seed, op44, nkeys.PrefixByteOperator, ac44Tok, accEdPub, acc44Pub))
 
-	// 7. Off-runtime RotationClaims ML-DSA-44 -> ML-DSA-87 (PQ -> PQ hop).
-	csr87 := NewAccountClaims(accEdPub)
-	csr87.PublicKey = acc87Pub
-	csr87Tok, err := csr87.Encode(acc87)
-	AssertNoError(err, t)
-	rot44To87 := NewAccountRotationClaims(accEdPub)
-	rot44To87.Audience = op44ID
-	rot44To87.Prev = TokenDigest(ac44Tok)
-	rot44To87.AccountJWT = csr87Tok
-	rot44To87.NotBefore = now - 60
-	rot44To87.Expires = now + 86400
-	rot44To87Tok, err := rot44To87.Encode(acc44)
-	AssertNoError(err, t)
-	valid = append(valid, makeValidVector(t, "rotation-mldsa44-to-mldsa87", RotationClaim, true, acc44Seed, acc44, nkeys.PrefixByteAccount, rot44To87Tok, accEdPub, ""))
-
-	// 8. Scoped ML-DSA-44 User signed by PQ UserScope signing key (issuer_account = immutable accEdPub).
+	// 6. Scoped ML-DSA-44 User signed by PQ UserScope signing key (issuer_account = immutable accEdPub).
 	uc44 := NewUserClaims(usr44Pub)
 	uc44.Name = "worker-1"
 	uc44.SetScoped(true)
@@ -661,19 +621,6 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 		Token:         pqHdr + "." + badAuthReqPay + "." + encodeToString(badAuthReqSig),
 		ExpectedError: "server_id.id",
 		Comment:       "AuthorizationRequest self-verification requires server_id.id == iss",
-	})
-
-	// Rotation token carrying forbidden issuer_account.
-	badRotPay := encodeToString([]byte(fmt.Sprintf(
-		`{"jti":"BADROT","iat":%d,"iss":%q,"sub":%q,"aud":%q,"exp":%d,"issuer_account":%q,"nats":{"type":"rotation","version":2,"prev":%q,"account_jwt":%q}}`,
-		now, accEdPub, accEdPub, op44ID, now+86400, accEdPub, TokenDigest(origACTok), csrACTok,
-	)))
-	badRotSig, _ := accEd.Sign([]byte(edHdr + "." + badRotPay))
-	invalid = append(invalid, jwtInvalidVector{
-		Name:          "rotation-forbidden-issuer-account",
-		Token:         edHdr + "." + badRotPay + "." + encodeToString(badRotSig),
-		ExpectedError: "issuer_account",
-		Comment:       "RotationClaims must reject forbidden issuer_account",
 	})
 
 	// Policy restriction: ML-DSA-44 token rejected under ML-DSA-87-only allowlist.

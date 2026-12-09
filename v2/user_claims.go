@@ -17,6 +17,7 @@ package jwt
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 
 	"github.com/nats-io/nkeys"
@@ -65,6 +66,51 @@ func (u *User) Validate(vr *ValidationResults) {
 type UserClaims struct {
 	ClaimsData
 	User `json:"nats,omitempty"`
+}
+
+// ChangeIdentity returns a cloned UserClaims with its Subject and PublicKey
+// updated to pub (normalized), preserving permissions, limits, IssuerAccount,
+// Audience, and tags.
+func (u *UserClaims) ChangeIdentity(pub string) (*UserClaims, error) {
+	if u == nil {
+		return nil, errors.New("user claims is nil")
+	}
+	if !nkeys.IsValidPublicUserKey(pub) {
+		return nil, fmt.Errorf("%q is not a valid user public key", pub)
+	}
+	clone := *u
+	clone.Subject, clone.PublicKey = normalizeSubjectKey(pub, "")
+	clone.ID = ""
+	clone.IssuedAt = 0
+	if u.Tags != nil {
+		clone.Tags = append(TagList(nil), u.Tags...)
+	}
+	if u.AllowedConnectionTypes != nil {
+		clone.AllowedConnectionTypes = append(StringList(nil), u.AllowedConnectionTypes...)
+	}
+	if u.Src != nil {
+		clone.Src = append(CIDRList(nil), u.Src...)
+	}
+	if u.Times != nil {
+		clone.Times = append([]TimeRange(nil), u.Times...)
+	}
+	if u.Pub.Allow != nil {
+		clone.Pub.Allow = append(StringList(nil), u.Pub.Allow...)
+	}
+	if u.Pub.Deny != nil {
+		clone.Pub.Deny = append(StringList(nil), u.Pub.Deny...)
+	}
+	if u.Sub.Allow != nil {
+		clone.Sub.Allow = append(StringList(nil), u.Sub.Allow...)
+	}
+	if u.Sub.Deny != nil {
+		clone.Sub.Deny = append(StringList(nil), u.Sub.Deny...)
+	}
+	if u.Resp != nil {
+		r := *u.Resp
+		clone.Resp = &r
+	}
+	return &clone, nil
 }
 
 // NewUserClaims creates a user JWT for subject. For post-quantum users, pass

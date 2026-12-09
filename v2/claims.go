@@ -44,8 +44,6 @@ const (
 	AuthorizationRequestClaim = "authorization_request"
 	// AuthorizationResponseClaim is the response for an auth request
 	AuthorizationResponseClaim = "authorization_response"
-	// RotationClaim is the type of an off-runtime account or operator key rotation request JWT
-	RotationClaim = "rotation"
 	// GenericClaim is a type that doesn't match Operator/Account/User/ActionClaim
 	GenericClaim = "generic"
 )
@@ -63,8 +61,6 @@ func IsGenericClaimType(s string) bool {
 	case AuthorizationResponseClaim:
 		fallthrough
 	case ActivationClaim:
-		return false
-	case RotationClaim:
 		return false
 	case GenericClaim:
 		return true
@@ -197,11 +193,6 @@ func (c *ClaimsData) doEncode(header *Header, kp nkeys.KeyPair, claim Claims, fn
 
 	c.Issuer = issuerID
 	c.IssuedAt = time.Now().UTC().Unix()
-	if ac, ok := claim.(*AccountClaims); ok && ac.minIssuedAt > 0 {
-		if ac.minIssuedAt > c.IssuedAt {
-			c.IssuedAt = ac.minIssuedAt
-		}
-	}
 	c.ID = "" // to create a repeatable hash
 	c.ID, err = c.hash()
 	if err != nil {

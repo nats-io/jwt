@@ -5,7 +5,6 @@ import (
 	"os"
 	"path"
 	"testing"
-	"time"
 
 	jwt "github.com/nats-io/jwt/v2/v1compat"
 	"github.com/nats-io/nkeys"
@@ -199,9 +198,7 @@ func main() {
 	}
 }
 
-func TestRotationExamples(t *testing.T) {
-	now := time.Now().UTC()
-
+func TestIdentityChangeExamples(t *testing.T) {
 	// Setup: classical Ed25519 operator & account
 	oldOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
@@ -230,7 +227,7 @@ func TestRotationExamples(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Operator rotation example (classical -> PQ)
+	// Operator identity upgrade (classical -> PQ) via ChangeIdentity
 	decCurOp, err := DecodeOperatorClaims(currentOpJWT)
 	if err != nil {
 		t.Fatal(err)
@@ -240,28 +237,21 @@ func TestRotationExamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	newOpPub, _ := newOpKP.PublicKey()
-	nextOp := NewOperatorClaims(newOpPub)
-	nextOp.Name = decCurOp.Name
-	nextOp.SystemAccount = decCurOp.SystemAccount
+	nextOp, err := decCurOp.ChangeIdentity(newOpPub)
+	if err != nil {
+		t.Fatal(err)
+	}
 	nextOp.SigningKeys.Add(decCurOp.SubjectPublicKey())
 	nextOpJWT, err := nextOp.Encode(newOpKP)
 	if err != nil {
 		t.Fatal(err)
 	}
-	opRot := NewOperatorRotationClaims(decCurOp.SubjectPublicKey())
-	opRot.Prev = TokenDigest(currentOpJWT)
-	opRot.OperatorJWT = nextOpJWT
-	opRot.Expires = now.Add(15 * time.Minute).Unix()
-	opRotationJWT, err := opRot.Encode(oldOpKP)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opClaims, _, err := VerifyOperatorRotation(currentOpJWT, opRotationJWT, now)
+	opClaims, err := DecodeOperatorClaims(nextOpJWT)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Account rotation example (classical -> PQ, preserving immutable sub)
+	// Account principal upgrade (classical -> PQ, preserving immutable sub) via SetPrincipal
 	newAccKP, err := nkeys.CreateAccount()
 	if err != nil {
 		t.Fatal(err)
@@ -271,27 +261,11 @@ func TestRotationExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accountID := storedClaims.(*AccountClaims).AccountID()
-	csr := NewAccountClaims(accountID)
-	csr.PublicKey = newAccPub
-	csrJWT, err := csr.Encode(newAccKP)
-	if err != nil {
+	nextAC := storedClaims.(*AccountClaims)
+	if err := nextAC.SetPrincipal(newAccPub); err != nil {
 		t.Fatal(err)
 	}
-	rot := NewAccountRotationClaims(accountID)
-	rot.Audience = opClaims.Subject
-	rot.Prev = TokenDigest(storedJWT)
-	rot.AccountJWT = csrJWT
-	rot.KeepPreviousSigningKey = true
-	rot.Expires = now.Add(15 * time.Minute).Unix()
-	rotationJWT, err := rot.Encode(oldAccKP)
-	if err != nil {
-		t.Fatal(err)
-	}
-	nextAC, _, err := ApplyAccountRotation(storedJWT, rotationJWT, opClaims, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	nextAC.SigningKeys.Add(oldAccPub)
 	rotatedAccountJWT, err := nextAC.Encode(newOpKP)
 	if err != nil {
 		t.Fatal(err)

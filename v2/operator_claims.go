@@ -179,6 +179,34 @@ func NewOperatorClaims(subject string) *OperatorClaims {
 	return c
 }
 
+// ChangeIdentity returns a cloned OperatorClaims with its Subject and PublicKey
+// updated to pub (normalized) and Issuer set to the new Subject, preserving
+// SystemAccount, SigningKeys, StrictSigningKeyUsage, URLs, AssertServerVersion,
+// and tags.
+func (oc *OperatorClaims) ChangeIdentity(pub string) (*OperatorClaims, error) {
+	if oc == nil {
+		return nil, errors.New("operator claims is nil")
+	}
+	if !nkeys.IsValidPublicOperatorKey(pub) {
+		return nil, fmt.Errorf("%q is not a valid operator public key", pub)
+	}
+	clone := *oc
+	clone.Subject, clone.PublicKey = normalizeSubjectKey(pub, "")
+	clone.Issuer = clone.Subject
+	clone.ID = ""
+	clone.IssuedAt = 0
+	if oc.SigningKeys != nil {
+		clone.SigningKeys = append(StringList(nil), oc.SigningKeys...)
+	}
+	if oc.OperatorServiceURLs != nil {
+		clone.OperatorServiceURLs = append(StringList(nil), oc.OperatorServiceURLs...)
+	}
+	if oc.Tags != nil {
+		clone.Tags = append(TagList(nil), oc.Tags...)
+	}
+	return &clone, nil
+}
+
 // SubjectPublicKey returns the full encoded NKey public key for the operator's
 // subject when available (PublicKey for PQ keys, or Subject for classical Ed25519).
 func (oc *OperatorClaims) SubjectPublicKey() string {

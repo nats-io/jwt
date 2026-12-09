@@ -367,9 +367,31 @@ func (a *Account) Validate(acct *AccountClaims, vr *ValidationResults) {
 type AccountClaims struct {
 	ClaimsData
 	Account `json:"nats,omitempty"`
-	// minIssuedAt is an internal monotonic iat floor set exclusively by
-	// ApplyAccountRotation to avoid DirJWTStore same-second tie-breaking.
-	minIssuedAt int64
+}
+
+// SetPrincipal updates the account's active signing principal public key while
+// preserving the immutable account Subject ID. For a classical account where
+// pub matches Subject, PublicKey is cleared.
+func (a *AccountClaims) SetPrincipal(pub string) error {
+	if a == nil {
+		return errors.New("account claims is nil")
+	}
+	if !nkeys.IsValidPublicAccountKey(pub) {
+		return fmt.Errorf("%q is not a valid account public key", pub)
+	}
+	id, err := nkeys.IDFromPublicKey(pub)
+	if err != nil {
+		return err
+	}
+	if !nkeys.Algorithm(pub).IsPostQuantum() {
+		if id != a.Subject {
+			return errors.New("classical principal public key must match account subject")
+		}
+		a.PublicKey = ""
+		return nil
+	}
+	a.PublicKey = pub
+	return nil
 }
 
 // NewAccountClaims creates a new account JWT.
@@ -404,7 +426,7 @@ func (a *AccountClaims) Encode(pair nkeys.KeyPair) (string, error) {
 func (a *AccountClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
 	a.Normalize()
 	if !nkeys.IsValidAccountID(a.Subject) {
-		return "", errors.New("expected subject to be account public key")
+		return "", errors.New("expected subject to be an account public key or ID")
 	}
 	if pair != nil && a.PublicKey == "" && pair.Algorithm().IsPostQuantum() {
 		if id, err := pair.ID(); err == nil && id == a.Subject {
@@ -651,9 +673,9 @@ func (a *AccountClaims) DidSign(c Claims) bool {
 //  1. Account match: (IssuerAccount == "" && Issuer == Subject) || IssuerAccount == Subject
 //  2. Key match:     SigningKeys.Contains(Issuer) || (!effectiveStrict && Issuer == PrincipalID())
 //
-// For AccountClaims and RotationClaims (management claims), only the active
-// PrincipalID is authorized (unaffected by StrictSigningKeyUsage), and Subject
-// must match a.Subject. Other claim types (such as GenericClaims) return false.
+// For AccountClaims (management claims), only the active PrincipalID is
+// authorized (unaffected by StrictSigningKeyUsage), and Subject must match
+// a.Subject. Other claim types (such as GenericClaims) return false.
 func (a *AccountClaims) DidSignWithStrict(c Claims, operatorStrict bool) bool {
 	if a == nil || c == nil {
 		return false
@@ -680,8 +702,6 @@ func (a *AccountClaims) DidSignWithStrict(c Claims, operatorStrict bool) bool {
 		hasIssAcct = true
 	case *AccountClaims:
 		return cl.Subject == a.Subject && pid != "" && issuer == pid
-	case *RotationClaims:
-		return cl.Subject == a.Subject && cl.AccountJWT != "" && pid != "" && issuer == pid
 	default:
 		return false
 	}

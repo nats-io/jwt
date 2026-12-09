@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nkeys"
 )
@@ -204,7 +203,7 @@ func TestClaimsCoreCoverage(t *testing.T) {
 	for _, known := range []string{
 		OperatorClaim, AccountClaim, UserClaim,
 		AuthorizationRequestClaim, AuthorizationResponseClaim,
-		ActivationClaim, RotationClaim,
+		ActivationClaim,
 	} {
 		AssertFalse(IsGenericClaimType(known), t)
 	}
@@ -578,57 +577,6 @@ func TestCheckClaimBindingsCoverage(t *testing.T) {
 	})
 	_, err = ParseUnverified(tok)
 	AssertError(err, t)
-
-	// RotationClaims checkClaimBindings error branches
-	dummyDigest := TokenDigest("dummy.jwt.token")
-	pqAccKP2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
-	AssertNoError(err, t)
-	pqAccPub2, _ := pqAccKP2.PublicKey()
-	badRotPayloads := []map[string]interface{}{
-		// missing exp
-		{"sub": accPub, "iss": accPub, "aud": pqOpID,
-			"nats": map[string]interface{}{"type": RotationClaim, "version": 2, "prev": dummyDigest, "account_jwt": "a.b.c"}},
-		// missing prev
-		{"sub": accPub, "iss": accPub, "aud": pqOpID, "exp": time.Now().Add(time.Hour).Unix(),
-			"nats": map[string]interface{}{"type": RotationClaim, "version": 2, "account_jwt": "a.b.c"}},
-		// neither account_jwt nor operator_jwt
-		{"sub": accPub, "iss": accPub, "aud": pqOpID, "exp": time.Now().Add(time.Hour).Unix(),
-			"nats": map[string]interface{}{"type": RotationClaim, "version": 2, "prev": dummyDigest}},
-		// both account_jwt and operator_jwt
-		{"sub": accPub, "iss": accPub, "aud": pqOpID, "exp": time.Now().Add(time.Hour).Unix(),
-			"nats": map[string]interface{}{"type": RotationClaim, "version": 2, "prev": dummyDigest, "account_jwt": "a.b.c", "operator_jwt": "d.e.f"}},
-		// account rotation invalid audience
-		{"sub": accPub, "iss": accPub, "aud": "not-op", "exp": time.Now().Add(time.Hour).Unix(),
-			"nats": map[string]interface{}{"type": RotationClaim, "version": 2, "prev": dummyDigest, "account_jwt": "a.b.c"}},
-		// account rotation invalid subject
-		{"sub": "not-acc", "iss": accPub, "aud": pqOpID, "exp": time.Now().Add(time.Hour).Unix(),
-			"nats": map[string]interface{}{"type": RotationClaim, "version": 2, "prev": dummyDigest, "account_jwt": "a.b.c"}},
-		// operator rotation issuer != subject
-		{"sub": pqOpID, "iss": opPub, "exp": time.Now().Add(time.Hour).Unix(),
-			"nats": map[string]interface{}{"type": RotationClaim, "version": 2, "prev": dummyDigest, "operator_jwt": "d.e.f"}},
-		// PQ issuer missing issuer_public_key
-		{"sub": accPub, "iss": pqAccID, "aud": pqOpID, "exp": time.Now().Add(time.Hour).Unix(),
-			"nats": map[string]interface{}{"type": RotationClaim, "version": 2, "prev": dummyDigest, "account_jwt": "a.b.c"}},
-		// PQ issuer mismatched issuer_public_key
-		{"sub": accPub, "iss": pqAccID, "aud": pqOpID, "exp": time.Now().Add(time.Hour).Unix(),
-			"nats": map[string]interface{}{"type": RotationClaim, "version": 2, "prev": dummyDigest, "account_jwt": "a.b.c", "issuer_public_key": pqAccPub2}},
-		// classical issuer mismatched issuer_public_key
-		{"sub": accPub, "iss": accPub, "aud": pqOpID, "exp": time.Now().Add(time.Hour).Unix(),
-			"nats": map[string]interface{}{"type": RotationClaim, "version": 2, "prev": dummyDigest, "account_jwt": "a.b.c", "issuer_public_key": pqAccPub}},
-	}
-	for _, pl := range badRotPayloads {
-		alg := AlgorithmNkey
-		signer := accKP
-		if pl["iss"] == pqAccID {
-			alg = AlgorithmMLDSA44
-			signer = pqAccKP
-		} else if pl["iss"] == opPub {
-			signer = opKP
-		}
-		rawTok := buildRawV2Token(t, alg, signer, pl)
-		_, err = ParseUnverified(rawTok)
-		AssertError(err, t)
-	}
 	// Keep json import used
 	var m map[string]string
 	AssertNoError(json.Unmarshal([]byte(`{"k":"v"}`), &m), t)
