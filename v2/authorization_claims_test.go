@@ -17,6 +17,7 @@ package jwt
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/nats-io/nkeys"
@@ -78,8 +79,8 @@ func TestAuthorizationResponse_EmptyShouldFail(t *testing.T) {
 	}
 	errs := vr.Errors()
 	AssertEquals(3, len(errs), t)
-	AssertEquals("Subject must be a user public key", errs[0].Error(), t)
-	AssertEquals("Audience must be a server public key", errs[1].Error(), t)
+	AssertEquals(`Subject "$G" must be a user ID`, errs[0].Error(), t)
+	AssertEquals(`Audience "" must be a server ID`, errs[1].Error(), t)
 	AssertEquals("Error or Jwt is required", errs[2].Error(), t)
 }
 
@@ -93,7 +94,7 @@ func TestAuthorizationResponse_SubjMustBeServer(t *testing.T) {
 	}
 	errs := vr.Errors()
 	AssertEquals(1, len(errs), t)
-	AssertEquals("Audience must be a server public key", errs[0].Error(), t)
+	AssertEquals(`Audience "" must be a server ID`, errs[0].Error(), t)
 
 	rc = NewAuthorizationResponseClaims(publicKey(createUserNKey(t), t))
 	rc.Audience = publicKey(createServerNKey(t), t)
@@ -130,7 +131,7 @@ func TestAuthorizationResponse_IssuerAccount(t *testing.T) {
 	}
 	errs := vr.Errors()
 	AssertEquals(1, len(errs), t)
-	AssertEquals("issuer_account is not an account public key", errs[0].Error(), t)
+	AssertEquals(fmt.Sprintf("issuer_account %q is not an account ID", rc.Subject), errs[0].Error(), t)
 
 	akp := createAccountNKey(t)
 	rc.IssuerAccount = publicKey(akp, t)

@@ -118,7 +118,7 @@ func (a *ActivationClaims) validateWithTimeChecks(vr *ValidationResults, timeChe
 		vr.AddError("subject %q is not an account ID", a.Subject)
 	}
 	if a.IssuerAccount != "" && !nkeys.IsValidAccountID(a.IssuerAccount) {
-		vr.AddError("account_id is not an account public key")
+		vr.AddError("account_id %q is not an account ID", a.IssuerAccount)
 	}
 }
 

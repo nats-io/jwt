@@ -216,7 +216,7 @@ func (ac *ExternalAuthorization) Validate(vr *ValidationResults) {
 	// Make sure allowed accounts are all valid account nkeys.
 	for _, u := range ac.AuthUsers {
 		if !nkeys.IsValidUserID(u) {
-			vr.AddError("AuthUser %q is not a valid user public key", u)
+			vr.AddError("AuthUser %q is not a valid user ID", u)
 		}
 	}
 	for _, a := range ac.AllowedAccounts {
@@ -226,7 +226,7 @@ func (ac *ExternalAuthorization) Validate(vr *ValidationResults) {
 		} else if a == AnyAccount {
 			continue
 		} else if !nkeys.IsValidAccountID(a) {
-			vr.AddError("Account %q is not a valid account public key", a)
+			vr.AddError("Account %q is not a valid account ID", a)
 		}
 	}
 	if ac.XKey != "" && !nkeys.IsValidPublicCurveKey(ac.XKey) {

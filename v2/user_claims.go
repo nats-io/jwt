@@ -182,7 +182,7 @@ func (u *UserClaims) Encode(pair nkeys.KeyPair) (string, error) {
 func (u *UserClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, error) {
 	u.Normalize()
 	if !nkeys.IsValidUserID(u.Subject) {
-		return "", errors.New("expected subject to be user public key")
+		return "", fmt.Errorf("expected subject %q to be user ID", u.Subject)
 	}
 	if err := validateSubjectPublicKey(u.Subject, u.PublicKey, nkeys.PrefixByteUser); err != nil {
 		return "", encodePublicKeyError(err, "create the claims from the full user public key, or call ChangeIdentity")
@@ -240,7 +240,7 @@ func (u *UserClaims) Validate(vr *ValidationResults) {
 		}
 	}
 	if u.IssuerAccount != "" && !nkeys.IsValidAccountID(u.IssuerAccount) {
-		vr.AddError("account_id is not an account public key")
+		vr.AddError("account_id %q is not an account ID", u.IssuerAccount)
 	}
 }
 
