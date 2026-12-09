@@ -79,7 +79,7 @@ func (u *UserClaims) ChangeIdentity(pub string) (*UserClaims, error) {
 		return nil, fmt.Errorf("%q is not a valid user public key", pub)
 	}
 	clone := *u
-	clone.Subject, clone.PublicKey = normalizeSubjectKey(pub, "")
+	setIdentity(&clone.Subject, &clone.PublicKey, pub)
 	clone.ID = ""
 	clone.IssuedAt = 0
 	if u.Tags != nil {
@@ -114,14 +114,15 @@ func (u *UserClaims) ChangeIdentity(pub string) (*UserClaims, error) {
 }
 
 // NewUserClaims creates a user JWT for subject. For post-quantum users, pass
-// the full encoded public key (kp.PublicKey()) so PublicKey is populated
-// automatically (or set PublicKey explicitly before calling Encode).
+// the full encoded public key (kp.PublicKey()): the subject becomes its ID and
+// PublicKey holds the key. Encode does not fill in a missing PublicKey; use
+// ChangeIdentity to set it.
 func NewUserClaims(subject string) *UserClaims {
 	if subject == "" {
 		return nil
 	}
 	c := &UserClaims{}
-	c.Subject, c.PublicKey = normalizeSubjectKey(subject, "")
+	setIdentity(&c.Subject, &c.PublicKey, subject)
 	c.Limits = Limits{
 		UserLimits{CIDRList{}, nil, ""},
 		NatsLimits{NoLimit, NoLimit, NoLimit},
@@ -155,7 +156,7 @@ func (u *UserClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string, er
 		return "", errors.New("expected subject to be user public key")
 	}
 	if err := validateSubjectPublicKey(u.Subject, u.PublicKey, nkeys.PrefixByteUser); err != nil {
-		return "", err
+		return "", encodePublicKeyError(err, "create the claims from the full user public key, or call ChangeIdentity")
 	}
 	if pair != nil {
 		if err := checkAlgorithmBindings(u, pair.Algorithm()); err != nil {

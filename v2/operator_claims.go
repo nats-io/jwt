@@ -167,14 +167,15 @@ type OperatorClaims struct {
 }
 
 // NewOperatorClaims creates a new operator claim with the specified subject.
-// For post-quantum operators that will not be self-signed, pass the full
-// encoded public key (kp.PublicKey()) so PublicKey is populated automatically.
+// For post-quantum operators, pass the full encoded public key (kp.PublicKey()):
+// the subject becomes its ID and PublicKey holds the key. Encode does not fill
+// in a missing PublicKey, even when the operator signs its own JWT.
 func NewOperatorClaims(subject string) *OperatorClaims {
 	if subject == "" {
 		return nil
 	}
 	c := &OperatorClaims{}
-	c.Subject, c.PublicKey = normalizeSubjectKey(subject, "")
+	setIdentity(&c.Subject, &c.PublicKey, subject)
 	c.Issuer = c.Subject
 	return c
 }
@@ -191,7 +192,7 @@ func (oc *OperatorClaims) ChangeIdentity(pub string) (*OperatorClaims, error) {
 		return nil, fmt.Errorf("%q is not a valid operator public key", pub)
 	}
 	clone := *oc
-	clone.Subject, clone.PublicKey = normalizeSubjectKey(pub, "")
+	setIdentity(&clone.Subject, &clone.PublicKey, pub)
 	clone.Issuer = clone.Subject
 	clone.ID = ""
 	clone.IssuedAt = 0
@@ -280,15 +281,8 @@ func (oc *OperatorClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (strin
 	if !nkeys.IsValidOperatorID(oc.Subject) {
 		return "", errors.New("expected subject to be an operator public key")
 	}
-	if pair != nil && oc.PublicKey == "" && pair.Algorithm().IsPostQuantum() {
-		if id, err := pair.ID(); err == nil && id == oc.Subject {
-			if pub, err := pair.PublicKey(); err == nil {
-				oc.PublicKey = pub
-			}
-		}
-	}
 	if err := validateSubjectPublicKey(oc.Subject, oc.PublicKey, nkeys.PrefixByteOperator); err != nil {
-		return "", err
+		return "", encodePublicKeyError(err, "create the claims from the full operator public key, or call ChangeIdentity")
 	}
 	subIsPQ := nkeys.Algorithm(oc.Subject).IsPostQuantum()
 	if pair != nil {

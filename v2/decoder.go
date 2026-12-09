@@ -470,6 +470,13 @@ func (t *UnverifiedToken) Verify(resolve KeyResolver, opts ...VerifyOption) (Cla
 	return t.env.freshClaim()
 }
 
+// setIdentity sets an operator or user identity from key, a public key or an
+// ID: a post-quantum public key becomes its ID in subject and is kept in
+// publicKey; anything else is the subject itself.
+func setIdentity(subject, publicKey *string, key string) {
+	*subject, *publicKey = normalizeSubjectKey(key, "")
+}
+
 func normalizeSubjectKey(subject, currentPub string) (string, string) {
 	if derivedID, err := nkeys.IDFromPublicKey(subject); err == nil {
 		if nkeys.Algorithm(subject).IsPostQuantum() {
@@ -494,13 +501,25 @@ func normalizeIDIfPublicKey(val string, expectedPrefix nkeys.PrefixByte) string 
 	return val
 }
 
+// encodePublicKeyError adds to a missing public_key error how to set the key.
+func encodePublicKeyError(err error, hint string) error {
+	if errors.Is(err, errPQSubjectRequiresPublicKey) {
+		return fmt.Errorf("%w: %s", err, hint)
+	}
+	return err
+}
+
+// errPQSubjectRequiresPublicKey is returned when a post-quantum subject has no
+// public_key. Encode wraps it with how to set the key.
+var errPQSubjectRequiresPublicKey = errors.New("post-quantum subject requires public_key")
+
 func validateSubjectPublicKey(subject, pubKey string, expectedPrefix nkeys.PrefixByte) error {
 	if !isValidIDForPrefixes(subject, []nkeys.PrefixByte{expectedPrefix}) {
 		return fmt.Errorf("subject %q is not a valid %s ID", subject, expectedPrefix.String())
 	}
 	if nkeys.Algorithm(subject).IsPostQuantum() {
 		if pubKey == "" {
-			return errors.New("post-quantum subject requires public_key")
+			return errPQSubjectRequiresPublicKey
 		}
 		if err := nkeys.MatchPublicKeyToID(pubKey, subject); err != nil {
 			return fmt.Errorf("public_key does not match subject ID: %w", err)
@@ -519,7 +538,7 @@ func validateAccountPublicKey(subject, pubKey string) error {
 	}
 	if nkeys.Algorithm(subject).IsPostQuantum() {
 		if pubKey == "" {
-			return errors.New("post-quantum subject requires public_key")
+			return errPQSubjectRequiresPublicKey
 		}
 		if !nkeys.IsValidPublicAccountKey(pubKey) || !nkeys.Algorithm(pubKey).IsPostQuantum() {
 			return errors.New("public_key must be a valid post-quantum account public key")

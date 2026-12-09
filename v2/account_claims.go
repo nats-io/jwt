@@ -395,8 +395,9 @@ func (a *AccountClaims) SetPrincipal(pub string) error {
 }
 
 // NewAccountClaims creates a new account JWT.
-// For post-quantum accounts that will be signed by an operator, pass the full
-// encoded public key (kp.PublicKey()) so PublicKey is populated automatically.
+// For post-quantum accounts, pass the full encoded public key (kp.PublicKey()):
+// the subject becomes its ID and PublicKey holds the key. Encode does not fill
+// in a missing PublicKey; set it later with SetPrincipal.
 func NewAccountClaims(subject string) *AccountClaims {
 	if subject == "" {
 		return nil
@@ -413,7 +414,14 @@ func NewAccountClaims(subject string) *AccountClaims {
 		JetStreamLimits{0, 0, 0, 0, 0, 0, 0, false},
 		JetStreamTieredLimits{},
 	}
-	c.Subject, c.PublicKey = normalizeSubjectKey(subject, "")
+	c.Subject = subject
+	if id, err := nkeys.IDFromPublicKey(subject); err == nil {
+		c.Subject = id
+		if nkeys.Algorithm(subject).IsPostQuantum() {
+			// a key that is not an account key is left for Validate to report
+			_ = c.SetPrincipal(subject)
+		}
+	}
 	c.Mappings = Mapping{}
 	return c
 }
@@ -428,15 +436,8 @@ func (a *AccountClaims) EncodeWithSigner(pair nkeys.KeyPair, fn SignFn) (string,
 	if !nkeys.IsValidAccountID(a.Subject) {
 		return "", errors.New("expected subject to be an account public key or ID")
 	}
-	if pair != nil && a.PublicKey == "" && pair.Algorithm().IsPostQuantum() {
-		if id, err := pair.ID(); err == nil && id == a.Subject {
-			if pub, err := pair.PublicKey(); err == nil {
-				a.PublicKey = pub
-			}
-		}
-	}
 	if err := validateAccountPublicKey(a.Subject, a.PublicKey); err != nil {
-		return "", err
+		return "", encodePublicKeyError(err, "create the claims from the full account public key, or call SetPrincipal")
 	}
 	if pair != nil {
 		if err := checkAlgorithmBindings(a, pair.Algorithm()); err != nil {

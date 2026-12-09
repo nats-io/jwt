@@ -441,3 +441,159 @@ func createTestUser(t *testing.T) nkeys.KeyPair {
 	AssertNoError(err, t)
 	return kp
 }
+
+// TestNewAccountClaimsSetsPrincipal checks that the account constructor sets
+// the principal through SetPrincipal: an account key is kept, any other key
+// is not copied into public_key.
+func TestNewAccountClaimsSetsPrincipal(t *testing.T) {
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	apub, _ := akp.PublicKey()
+	aid, _ := akp.ID()
+	ac := NewAccountClaims(apub)
+	AssertEquals(aid, ac.Subject, t)
+	AssertEquals(apub, ac.PublicKey, t)
+
+	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	upub, _ := ukp.PublicKey()
+	uid, _ := ukp.ID()
+	bad := NewAccountClaims(upub)
+	AssertEquals(uid, bad.Subject, t)
+	AssertEquals("", bad.PublicKey, t)
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	if _, err := bad.Encode(okp); err == nil {
+		t.Fatal("expected an account built from a user key to fail encode")
+	}
+	requireIdentity(t, "PQ constructor", roundTripAccount(t, "PQ constructor", ac, okp), aid, apub)
+
+	ckp, _ := nkeys.CreateAccount()
+	cpub, _ := ckp.PublicKey()
+	cac := NewAccountClaims(cpub)
+	AssertEquals(cpub, cac.Subject, t)
+	AssertEquals("", cac.PublicKey, t)
+	requireIdentity(t, "classical constructor", roundTripAccount(t, "classical constructor", cac, okp), cpub, "")
+
+	// a classical key of another type is not an account
+	cukp, _ := nkeys.CreateUser()
+	cupub, _ := cukp.PublicKey()
+	cbad := NewAccountClaims(cupub)
+	AssertEquals("", cbad.PublicKey, t)
+	if _, err := cbad.Encode(okp); err == nil {
+		t.Fatal("expected an account built from a classical user key to fail encode")
+	}
+}
+
+// requireIdentity checks the identity a decoded claim carries: its subject,
+// and its public_key, which is empty when the subject is a classical key. For
+// an account it also checks the principal those resolve to.
+func requireIdentity(t *testing.T, what string, c Claims, wantSubject, wantPublicKey string) {
+	t.Helper()
+	var sub, pub string
+	switch cl := c.(type) {
+	case *AccountClaims:
+		sub, pub = cl.Subject, cl.PublicKey
+		wantID, wantKey := wantSubject, wantSubject
+		if wantPublicKey != "" {
+			id, err := nkeys.IDFromPublicKey(wantPublicKey)
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			wantID, wantKey = id, wantPublicKey
+		}
+		if got := cl.PrincipalID(); got != wantID {
+			t.Fatalf("%s: principal ID = %q, want %q", what, got, wantID)
+		}
+		if got := cl.PrincipalPublicKey(); got != wantKey {
+			t.Fatalf("%s: principal public key = %q, want %q", what, got, wantKey)
+		}
+	case *OperatorClaims:
+		sub, pub = cl.Subject, cl.PublicKey
+	case *UserClaims:
+		sub, pub = cl.Subject, cl.PublicKey
+	default:
+		t.Fatalf("%s: unexpected claim type %T", what, c)
+	}
+	if sub != wantSubject {
+		t.Fatalf("%s: subject = %q, want %q", what, sub, wantSubject)
+	}
+	if pub != wantPublicKey {
+		t.Fatalf("%s: public_key = %q, want %q", what, pub, wantPublicKey)
+	}
+}
+
+// roundTripAccount encodes ac with the operator key and decodes it with the
+// operator public key.
+func roundTripAccount(t *testing.T, what string, ac *AccountClaims, op nkeys.KeyPair) *AccountClaims {
+	t.Helper()
+	tok, err := ac.Encode(op)
+	if err != nil {
+		t.Fatalf("%s: encode: %v", what, err)
+	}
+	opPub, err := op.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := DecodeWithKey(tok, opPub)
+	if err != nil {
+		t.Fatalf("%s: decode: %v", what, err)
+	}
+	return dec.(*AccountClaims)
+}
+
+// TestSetPrincipalClassicalKeys checks SetPrincipal with Ed25519 keys: a
+// classical account may only use its own key, refused calls leave the claim
+// unchanged, and a PQ account cannot take a classical key. Every step is
+// encoded and decoded, and the decoded identity is checked.
+func TestSetPrincipalClassicalKeys(t *testing.T) {
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	ckp, _ := nkeys.CreateAccount()
+	cpub, _ := ckp.PublicKey()
+	otherKP, _ := nkeys.CreateAccount()
+	otherPub, _ := otherKP.PublicKey()
+	pqKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqPub, _ := pqKP.PublicKey()
+	pqID, _ := pqKP.ID()
+
+	// a classical account set to its own key carries no public_key
+	ac := NewAccountClaims(cpub)
+	AssertNoError(ac.SetPrincipal(cpub), t)
+	ac = roundTripAccount(t, "classical, own key", ac, okp)
+	requireIdentity(t, "classical, own key", ac, cpub, "")
+
+	// another classical key is refused and nothing changes
+	if err := ac.SetPrincipal(otherPub); err == nil {
+		t.Fatal("expected another classical key to be refused")
+	}
+	ac = roundTripAccount(t, "classical, other key refused", ac, okp)
+	requireIdentity(t, "classical, other key refused", ac, cpub, "")
+
+	// to PQ: the subject stays, public_key is the PQ key
+	AssertNoError(ac.SetPrincipal(pqPub), t)
+	ac = roundTripAccount(t, "to PQ", ac, okp)
+	requireIdentity(t, "to PQ", ac, cpub, pqPub)
+
+	// another classical key is refused and the PQ principal is kept
+	if err := ac.SetPrincipal(otherPub); err == nil {
+		t.Fatal("expected another classical key to be refused")
+	}
+	ac = roundTripAccount(t, "PQ, other classical key refused", ac, okp)
+	requireIdentity(t, "PQ, other classical key refused", ac, cpub, pqPub)
+
+	// back to the account's own classical key
+	AssertNoError(ac.SetPrincipal(cpub), t)
+	ac = roundTripAccount(t, "back to classical", ac, okp)
+	requireIdentity(t, "back to classical", ac, cpub, "")
+
+	// an account created PQ cannot take a classical key
+	pqAC := roundTripAccount(t, "created PQ", NewAccountClaims(pqPub), okp)
+	requireIdentity(t, "created PQ", pqAC, pqID, pqPub)
+	if err := pqAC.SetPrincipal(cpub); err == nil {
+		t.Fatal("expected a classical key to be refused on a PQ account")
+	}
+	pqAC = roundTripAccount(t, "created PQ, classical key refused", pqAC, okp)
+	requireIdentity(t, "created PQ, classical key refused", pqAC, pqID, pqPub)
+}
