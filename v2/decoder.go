@@ -208,6 +208,10 @@ func parseEnvelope(token string, asGeneric bool) (*parsedEnvelope, error) {
 		}
 	}
 
+	// The legacy "ed25519" name marks a v1 token when the payload is v1. On a v2
+	// payload it is a v2 Ed25519 token, signed over header.payload: release
+	// v2.8.3 picks V1 or V2 verification by the payload version, not the
+	// header, and accepted such tokens.
 	isOldHeader := strings.EqualFold(header.Algorithm, AlgorithmNkeyOld)
 	var (
 		ver   int
@@ -231,10 +235,7 @@ func parseEnvelope(token string, asGeneric bool) (*parsedEnvelope, error) {
 		if err := json.Unmarshal(data, &gc); err != nil {
 			return nil, err
 		}
-		if isOldHeader {
-			if ver > 1 {
-				return nil, fmt.Errorf("legacy %q algorithm is not valid for version %d JWT", header.Algorithm, ver)
-			}
+		if isOldHeader && ver <= 1 {
 			isV1 = true
 			if gc.GenericClaims.Data == nil {
 				gc.GenericClaims.Data = make(map[string]interface{})
@@ -261,10 +262,7 @@ func parseEnvelope(token string, asGeneric bool) (*parsedEnvelope, error) {
 				return nil, fmt.Errorf("post-quantum JWT requires version %d, got %d", libVersion, ver)
 			}
 		} else if isOldHeader {
-			if ver > 1 {
-				return nil, fmt.Errorf("legacy %q algorithm is not valid for version %d JWT", header.Algorithm, ver)
-			}
-			isV1 = true
+			isV1 = ver <= 1
 		} else {
 			// v2 ed25519-nkey: legacy GenericClaims without nats.version had ver==0.
 			if _, isGeneric := claim.(*GenericClaims); !isGeneric && ver <= 1 {
