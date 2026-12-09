@@ -201,7 +201,7 @@ func TestPQAuthorizationRequestAndResponse(t *testing.T) {
 	srvID, _ := srvKP.ID()
 	srvPub, _ := srvKP.PublicKey()
 
-	xkp, err := nkeys.CreateCurveKeys()
+	xkp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	AssertNoError(err, t)
 	xpub, _ := xkp.PublicKey()
 

@@ -252,7 +252,7 @@ func TestIdentityChangeExamples(t *testing.T) {
 	}
 
 	// Account principal upgrade (classical -> PQ, preserving immutable sub) via SetPrincipal
-	newAccKP, err := nkeys.CreateAccount()
+	newAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestIdentityChangeExamples(t *testing.T) {
 	}
 	rotatedAC := decRotated.(*AccountClaims)
 
-	userKP, err := nkeys.CreateUser()
+	userKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}

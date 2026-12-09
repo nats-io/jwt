@@ -213,7 +213,7 @@ func TestClaimsCoreCoverage(t *testing.T) {
 	accKP := createAccountNKey(t)
 	usrKP := createUserNKey(t)
 	usrPub := publicKey(usrKP, t)
-	curveKP, err := nkeys.CreateCurveKeys()
+	curveKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	AssertNoError(err, t)
 
 	// ClaimsData.encode nil keypair

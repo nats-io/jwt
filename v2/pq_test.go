@@ -238,7 +238,7 @@ func TestRFC9964StandaloneCryptoMLDSAVerification(t *testing.T) {
 
 			rawSig, err := base64.RawURLEncoding.Strict().DecodeString(chunks[2])
 			AssertNoError(err, t)
-			_, rawPub, err := nkeys.Decode(nkeys.PrefixByteOperator, []byte(opPub))
+			_, rawPub, err := nkeys.DecodeWithAlg(nkeys.PrefixByteOperator, []byte(opPub))
 			AssertNoError(err, t)
 			stdPK, err := mldsa.NewPublicKey(params, rawPub)
 			AssertNoError(err, t)
@@ -255,7 +255,7 @@ func TestRFC9964StandaloneCryptoMLDSAVerification(t *testing.T) {
 			stdSK, err := mldsa.GenerateKey(params)
 			AssertNoError(err, t)
 			rawPub2 := stdSK.PublicKey().Bytes()
-			encPub2, err := nkeys.Encode(nkeys.PrefixByteAccount, alg, rawPub2)
+			encPub2, err := nkeys.EncodeWithAlg(nkeys.PrefixByteAccount, alg, rawPub2)
 			AssertNoError(err, t)
 			accPub2 := string(encPub2)
 			accID2, err := nkeys.IDFromPublicKey(accPub2)
@@ -317,7 +317,7 @@ func fromFixedRawSeed(t *testing.T, prefix nkeys.PrefixByte, alg nkeys.Alg, hexS
 	t.Helper()
 	raw, err := hex.DecodeString(hexSeed)
 	AssertNoError(err, t)
-	kp, err := nkeys.FromRawSeed(prefix, alg, raw)
+	kp, err := nkeys.FromRawSeedWithAlg(prefix, alg, raw)
 	AssertNoError(err, t)
 	return kp
 }
@@ -328,7 +328,7 @@ func makeValidVector(t *testing.T, name string, claimType ClaimType, selfVerifyi
 	AssertNoError(err, t)
 	id, err := signer.ID()
 	AssertNoError(err, t)
-	_, rawPub, err := nkeys.Decode(prefix, []byte(pub))
+	_, rawPub, err := nkeys.DecodeWithAlg(prefix, []byte(pub))
 	AssertNoError(err, t)
 	chunks := strings.Split(tok, ".")
 	AssertEquals(3, len(chunks), t)

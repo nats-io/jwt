@@ -633,7 +633,7 @@ func TestPQTrustChainAndKeyBinding(t *testing.T) {
 		t.Fatal("expected ParseUnverified to reject unbound public_key")
 	}
 	// ExternalAuthorization accepts PQ user/account IDs and X-Wing XKey, rejects curve ID.
-	xwingKP, err := nkeys.CreateCurveKeys()
+	xwingKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	AssertNoError(err, t)
 	xwingPub, _ := xwingKP.PublicKey()
 	xwingID, _ := xwingKP.ID()

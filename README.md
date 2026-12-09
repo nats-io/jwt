@@ -37,15 +37,9 @@ NKeys supports post-quantum [ML-DSA (FIPS 204)](https://csrc.nist.gov/pubs/fips/
   3. Run `claims.Validate(vr)` and check `vr.IsBlocking(false)` (and for account imports carrying PQ activations, call `ac.Imports.ValidateWithResolver(ac, resolver, vr, opts...)` or `imp.ValidateWithResolver(ac, resolver, vr, opts...)` since offline `Import.Validate` emits a non-blocking warning when it cannot resolve the exporter's PQ signing key).
 - For `.creds` generation, `FormatUserConfig(userJWT, seed)` verifies classical/self-verifying JWTs and structurally checks PQ user JWTs; use `FormatUserConfigWithKey(userJWT, seed, issuerPub, opts...)` to cryptographically verify a PQ user JWT before formatting.
 
-### Off-Runtime Key Rotation (`RotationClaims`)
-
-- `RotationClaims` (`nats.type = "rotation"`) is an off-runtime dual-proof-of-possession request JWT signed by the outgoing principal key (`iss = outgoingPrincipalID`, `nats.issuer_public_key` for PQ signers, `nats.prev = TokenDigest(currentJWT)`, required bounded `exp`, no `issuer_account`) embedding either a self-signed `nats.account_jwt` or `nats.operator_jwt`. Operators / control planes verify and archive `RotationClaims`; runtime `AccountClaims` JWTs never embed rotation history.
-- **`ApplyAccountRotation(storedJWT, rotationJWT, op, now, opts...)`** verifies `storedJWT` against `op *OperatorClaims` (`op.ResolveKey` + `op.DidSign`), checks `prev == TokenDigest(storedJWT)`, verifies the outer signature directly against `stored.PrincipalPublicKey()`, verifies the embedded `AccountClaims` (`IsSignedByPrincipal()` + time bounds + subject match), rejects `KeepPreviousSigningKey` under effective strict mode, preserves all operator-authoritative fields from `stored` (preventing field smuggling and preserving `UserScope` limits), updates `PublicKey`, clears stale `Issuer`/`ID`, and bumps `IssuedAt` monotonically (`max(now, stored.IssuedAt+1)`).
-- **`VerifyOperatorRotation(currentOpJWT, rotationJWT, now, opts...)`** verifies `prev == TokenDigest(currentOpJWT)`, verifies the outer signature against `currentOp.SubjectPublicKey()`, and confirms the embedded self-signed `OperatorClaims` preserves `SystemAccount` and retains the outgoing operator key in `SigningKeys` (for `nats-server` `SIGHUP` hot-reload and CI/config verifiers).
-
 ### Migration Notes
 
-- **Go & `nkeys` version**: `jwt/v2` PQ support requires Go 1.27+ (`crypto/mldsa`) and `github.com/nats-io/nkeys` `v0.5.0`+ (where `nkeys.Create*()` defaults to `ML-DSA-44`; use `nkeys.CreatePairWithAlg(prefix, nkeys.AlgEd25519)` when generating keys for pre-PQ servers).
+- **Go & `nkeys` version**: `jwt/v2` PQ support requires Go 1.27+ (`crypto/mldsa`) and `github.com/nats-io/nkeys` `v0.5.0`+ (`nkeys.Create*()` defaults to classical `Ed25519`/`X25519`; use `nkeys.CreatePairWithAlg(prefix, nkeys.AlgMLDSA44)` to generate post-quantum keys).
 - **Server `max_control_line`**: ML-DSA user JWTs and signatures are larger than Ed25519 (typically ~6–10 KiB for `ML-DSA-44` up to ~15+ KiB for `ML-DSA-87`); ensure NATS servers increase `max_control_line` accordingly when accepting PQ `CONNECT` frames.
 - **`WithAllowedAlgorithms` scope**: Policy options passed to `Decode*` / `Verify*` govern the verified token's outer JOSE `alg` (checked before invoking any `KeyResolver`). Multiple `WithAllowedAlgorithms` options intersect; pass the same options to `Import.ValidateWithResolver` when validating PQ activation tokens.
 
@@ -57,8 +51,8 @@ Verify-only RFC 9964 and NATS PQ JWT vectors (valid and negative cases) are publ
 
 ```go
 // create an operator key pair (private key).
-// Note: nkeys.Create*() defaults to ML-DSA-44; for pre-PQ NATS servers,
-// use nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519).
+// Note: nkeys.Create*() defaults to Ed25519; to generate post-quantum keys,
+// use nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44).
 okp, err := nkeys.CreateOperator()
 if err != nil {
   t.Fatal(err)
@@ -267,65 +261,40 @@ if err := os.WriteFile(path.Join(dir, "main.go"), []byte(connect), 0644); err !=
 
 ### Rotating an Account Principal Key (Classical → PQ or PQ → PQ)
 
-Existing accounts keep their immutable `sub` (`ac.AccountID()`) forever while rotating `ac.PublicKey` (`ac.PrincipalPublicKey()` / `ac.PrincipalID()`). The account owner builds a short-lived `RotationClaims` request JWT proving possession of both the outgoing and incoming keys, and the Operator applies it with `jwt.ApplyAccountRotation`:
+Existing accounts keep their immutable `sub` (`ac.AccountID()`) forever while rotating `ac.PublicKey` (`ac.PrincipalPublicKey()` / `ac.PrincipalID()`) via `SetPrincipal`:
 
 ```go
 // Given:
 //   opClaims   *jwt.OperatorClaims // current PQ operator (may include classical signing keys)
 //   opSigner   nkeys.KeyPair       // PQ operator root or signing key
 //   storedJWT  string              // current operator-signed Account JWT (sub = A_old)
-//   oldAccKP   nkeys.KeyPair       // outgoing account principal key (Ed25519 A_old, or prior PQ key)
-now := time.Now().UTC()
+//   oldAccPub  string              // outgoing account public key (optional transition signing key)
 
-// 1. Account owner creates the new PQ principal keypair (ML-DSA-44/65/87).
-newAccKP, err := nkeys.CreateAccount() // defaults to ML-DSA-44
+// 1. Create the new PQ principal keypair (ML-DSA-44/65/87).
+newAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 if err != nil {
   t.Fatal(err)
 }
 newAccPub, _ := newAccKP.PublicKey()
 
-// 2. Account owner creates a self-signed AccountClaims CSR proving possession of newAccKP
-//    while preserving the immutable account Subject (A_old).
+// 2. Decode the stored account JWT and update its principal while preserving immutable sub.
 storedClaims, err := jwt.DecodeWithResolver(storedJWT, opClaims.ResolveKey)
 if err != nil {
   t.Fatal(err)
 }
-accountID := storedClaims.(*jwt.AccountClaims).AccountID()
-
-csr := jwt.NewAccountClaims(accountID)
-csr.PublicKey = newAccPub
-csrJWT, err := csr.Encode(newAccKP)
-if err != nil {
+nextAC := storedClaims.(*jwt.AccountClaims)
+if err := nextAC.SetPrincipal(newAccPub); err != nil {
   t.Fatal(err)
 }
-
-// 3. Account owner wraps the CSR in a short-lived RotationClaims signed by oldAccKP,
-//    CAS-bound to the exact storedJWT digest.
-rot := jwt.NewAccountRotationClaims(accountID)
-rot.Audience = opClaims.Subject
-rot.Prev = jwt.TokenDigest(storedJWT)
-rot.AccountJWT = csrJWT
-rot.KeepPreviousSigningKey = true // optional transition window for legacy users
-rot.Expires = now.Add(15 * time.Minute).Unix()
-rotationJWT, err := rot.Encode(oldAccKP)
-if err != nil {
-  t.Fatal(err)
-}
-
-// 4. Operator verifies the dual proof-of-possession and applies ONLY the key change
-//    onto storedJWT (preserving all operator-authoritative limits, tags, and scopes).
-nextAC, _, err := jwt.ApplyAccountRotation(storedJWT, rotationJWT, opClaims, now)
-if err != nil {
-  t.Fatal(err)
-}
+nextAC.SigningKeys.Add(oldAccPub) // optional transition window for legacy users
 rotatedAccountJWT, err := nextAC.Encode(opSigner)
 if err != nil {
   t.Fatal(err)
 }
 
-// 5. Users signed by the rotated PQ principal key (or any PQ signing key) set
+// 3. Users signed by the rotated PQ principal key (or any PQ signing key) set
 //    IssuerAccount to the immutable AccountID() so servers resolve the account.
-userKP, _ := nkeys.CreateUser()
+userKP, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 userPub, _ := userKP.PublicKey()
 uc := jwt.NewUserClaims(userPub)
 uc.IssuerAccount = nextAC.AccountID()
@@ -335,23 +304,20 @@ if err != nil {
 }
 ```
 
-### Rotating an Operator Root Key (for `SIGHUP` Hot-Reload & Config Verification)
+### Rotating an Operator Root Key
 
-Operator rotation replaces the Operator root key (`O_old → O_new`) while retaining `O_old` in `SigningKeys` and keeping `SystemAccount` unchanged. Wrapping the new Operator JWT in a `RotationClaims` signed by `O_old` allows `nats-server` (`SIGHUP`) and CI verifiers to validate the key transition cryptographically via `jwt.VerifyOperatorRotation`:
+Operator rotation replaces the Operator root key (`O_old → O_new`) while retaining `O_old` in `SigningKeys` and keeping `SystemAccount` unchanged:
 
 ```go
 // Given:
-//   currentOpJWT string        // currently deployed Operator JWT (signed by oldOpKP)
-//   oldOpKP      nkeys.KeyPair // outgoing Operator root key (O_old)
-now := time.Now().UTC()
-
+//   currentOpJWT string // currently deployed Operator JWT (signed by O_old)
 curOp, err := jwt.DecodeOperatorClaims(currentOpJWT)
 if err != nil {
   t.Fatal(err)
 }
 
-// 1. Create the new PQ Operator root keypair and self-signed Operator JWT,
-//    retaining O_old in SigningKeys and preserving SystemAccount.
+// Create the new PQ Operator root keypair and self-signed Operator JWT,
+// retaining O_old in SigningKeys and preserving SystemAccount.
 newOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
 if err != nil {
   t.Fatal(err)
@@ -366,21 +332,5 @@ nextOpJWT, err := nextOp.Encode(newOpKP)
 if err != nil {
   t.Fatal(err)
 }
-
-// 2. Wrap nextOpJWT in an off-runtime RotationClaims signed by O_old.
-opRot := jwt.NewOperatorRotationClaims(curOp.SubjectPublicKey())
-opRot.Prev = jwt.TokenDigest(currentOpJWT)
-opRot.OperatorJWT = nextOpJWT
-opRot.Expires = now.Add(15 * time.Minute).Unix()
-opRotationJWT, err := opRot.Encode(oldOpKP)
-if err != nil {
-  t.Fatal(err)
-}
-
-// 3. Server (on SIGHUP) or verifier validates the rotation against currentOpJWT.
-verifiedOp, _, err := jwt.VerifyOperatorRotation(currentOpJWT, opRotationJWT, now)
-if err != nil {
-  t.Fatal(err)
-}
-_ = verifiedOp // safe to hot-swap active Operator to verifiedOp
+_ = nextOpJWT
 ```

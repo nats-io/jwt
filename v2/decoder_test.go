@@ -503,7 +503,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 	}
 
 	// Curve keys cannot sign JWTs.
-	xkp, err := nkeys.CreateCurveKeys()
+	xkp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	AssertNoError(err, t)
 	gc := NewGenericClaims("sub")
 	if _, err := gc.Encode(xkp); err == nil {
