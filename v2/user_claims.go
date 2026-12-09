@@ -41,6 +41,35 @@ type UserPermissionLimits struct {
 	AllowedConnectionTypes StringList `json:"allowed_connection_types,omitempty"`
 }
 
+// Clone returns a deep copy of the permissions and limits.
+func (u UserPermissionLimits) Clone() UserPermissionLimits {
+	c := u
+	c.Pub = u.Pub.clone()
+	c.Sub = u.Sub.clone()
+	if u.Resp != nil {
+		r := *u.Resp
+		c.Resp = &r
+	}
+	c.Src = cloneStrings(u.Src)
+	if u.Times != nil {
+		c.Times = append([]TimeRange(nil), u.Times...)
+	}
+	c.AllowedConnectionTypes = cloneStrings(u.AllowedConnectionTypes)
+	return c
+}
+
+func (p Permission) clone() Permission {
+	return Permission{Allow: cloneStrings(p.Allow), Deny: cloneStrings(p.Deny)}
+}
+
+// cloneStrings copies a string slice, keeping nil as nil.
+func cloneStrings[T ~[]string](s T) T {
+	if s == nil {
+		return nil
+	}
+	return append(T(nil), s...)
+}
+
 // User defines the user specific data in a user JWT
 type User struct {
 	UserPermissionLimits

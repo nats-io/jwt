@@ -17,6 +17,7 @@ package jwt
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -657,4 +658,99 @@ func TestPQTrustChainAndKeyBinding(t *testing.T) {
 	vr = CreateValidationResults()
 	acDec.Validate(vr)
 	AssertTrue(vr.IsBlocking(false), t)
+}
+
+// TestUserPermissionLimitsClone checks that Clone copies every field, that
+// the copy shares nothing with the original, and that a cloned template can
+// be given to a new scope for another signing key, classical or post-quantum.
+func TestUserPermissionLimitsClone(t *testing.T) {
+	var tpl UserPermissionLimits
+	tpl.Pub.Allow.Add("jobs.>")
+	tpl.Pub.Deny.Add("jobs.admin")
+	tpl.Sub.Allow.Add("_INBOX.>")
+	tpl.Sub.Deny.Add("secret.>")
+	tpl.Resp = &ResponsePermission{MaxMsgs: 1, Expires: time.Second}
+	tpl.Src.Add("10.0.0.0/8")
+	tpl.Times = []TimeRange{{Start: "08:00:00", End: "17:00:00"}}
+	tpl.Locale = "UTC"
+	tpl.Subs = 10
+	tpl.Data = 1024
+	tpl.Payload = 512
+	tpl.BearerToken = true
+	tpl.ProxyRequired = true
+	tpl.AllowedConnectionTypes.Add(ConnectionTypeStandard)
+
+	c := tpl.Clone()
+	if !reflect.DeepEqual(c, tpl) {
+		t.Fatalf("clone differs:\n%+v\n%+v", c, tpl)
+	}
+	if empty := (UserPermissionLimits{}).Clone(); !reflect.DeepEqual(empty, UserPermissionLimits{}) {
+		t.Fatalf("clone of empty limits = %+v", empty)
+	}
+
+	// changing the copy leaves the original alone
+	c.Pub.Allow[0] = "changed"
+	c.Pub.Deny[0] = "changed"
+	c.Sub.Allow[0] = "changed"
+	c.Sub.Deny[0] = "changed"
+	c.Resp.MaxMsgs = 99
+	c.Src[0] = "changed"
+	c.Times[0].Start = "00:00:00"
+	c.AllowedConnectionTypes[0] = "changed"
+	if tpl.Pub.Allow[0] != "jobs.>" || tpl.Pub.Deny[0] != "jobs.admin" || tpl.Sub.Allow[0] != "_INBOX.>" ||
+		tpl.Sub.Deny[0] != "secret.>" || tpl.Resp.MaxMsgs != 1 || tpl.Src[0] != "10.0.0.0/8" ||
+		tpl.Times[0].Start != "08:00:00" || tpl.AllowedConnectionTypes[0] != ConnectionTypeStandard {
+		t.Fatalf("changing the clone changed the original: %+v", tpl)
+	}
+
+	// a scope for x.y: clone its template and modify the copy, appending in
+	// place where a shared list would write into the original
+	xy := NewUserScope()
+	xy.Template.Pub.Allow = make(StringList, 0, 4)
+	xy.Template.Pub.Allow.Add("x.y")
+	mod := xy.Template.Clone()
+	mod.Pub.Allow.Add("x.z")
+	mod.Pub.Allow[0] = "x.w"
+	mod.Sub.Allow.Add("x.>")
+	if !reflect.DeepEqual(xy.Template.Pub.Allow, StringList{"x.y"}) || len(xy.Template.Sub.Allow) != 0 {
+		t.Fatalf("modifying the clone changed the original: pub %v sub %v", xy.Template.Pub.Allow, xy.Template.Sub.Allow)
+	}
+	if !reflect.DeepEqual(mod.Pub.Allow, StringList{"x.w", "x.z"}) {
+		t.Fatalf("clone pub allow = %v", mod.Pub.Allow)
+	}
+
+	// the same template for scopes on different signers, classical or
+	// post-quantum
+	opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	opPub, _ := opKP.PublicKey()
+	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	accPub, _ := accKP.PublicKey()
+	ac := NewAccountClaims(accPub)
+	var keys []string
+	for _, alg := range []nkeys.Alg{nkeys.AlgEd25519, nkeys.AlgMLDSA44, nkeys.AlgEd25519} {
+		kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+		AssertNoError(err, t)
+		pub, _ := kp.PublicKey()
+		s := NewUserScope()
+		s.Key = pub
+		s.Role = "workers"
+		s.Template = tpl.Clone()
+		ac.SigningKeys.AddScopedSigner(s)
+		keys = append(keys, pub)
+	}
+	tok, err := ac.Encode(opKP)
+	AssertNoError(err, t)
+	dec, err := DecodeWithKey(tok, opPub)
+	AssertNoError(err, t)
+	for _, k := range keys {
+		s, ok := dec.(*AccountClaims).SigningKeys.GetScope(k)
+		if !ok {
+			t.Fatalf("no scope for %s", k)
+		}
+		if us := s.(*UserScope); us.Role != "workers" || !reflect.DeepEqual(us.Template, tpl) {
+			t.Fatalf("scope for %s differs after encode and decode: %+v", k, us)
+		}
+	}
 }
