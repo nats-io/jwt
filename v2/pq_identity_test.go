@@ -441,3 +441,35 @@ func createTestUser(t *testing.T) nkeys.KeyPair {
 	AssertNoError(err, t)
 	return kp
 }
+
+// TestNewAccountClaimsSetsPrincipal checks that the account constructor sets
+// the principal through SetPrincipal: an account key is kept, any other key
+// is not copied into public_key.
+func TestNewAccountClaimsSetsPrincipal(t *testing.T) {
+	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	apub, _ := akp.PublicKey()
+	aid, _ := akp.ID()
+	ac := NewAccountClaims(apub)
+	AssertEquals(aid, ac.Subject, t)
+	AssertEquals(apub, ac.PublicKey, t)
+
+	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	upub, _ := ukp.PublicKey()
+	uid, _ := ukp.ID()
+	bad := NewAccountClaims(upub)
+	AssertEquals(uid, bad.Subject, t)
+	AssertEquals("", bad.PublicKey, t)
+	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	if _, err := bad.Encode(okp); err == nil {
+		t.Fatal("expected an account built from a user key to fail encode")
+	}
+
+	ckp, _ := nkeys.CreateAccount()
+	cpub, _ := ckp.PublicKey()
+	cac := NewAccountClaims(cpub)
+	AssertEquals(cpub, cac.Subject, t)
+	AssertEquals("", cac.PublicKey, t)
+}

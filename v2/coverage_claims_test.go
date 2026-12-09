@@ -91,7 +91,6 @@ func TestAccountClaimsCoverage(t *testing.T) {
 	ac.Validate(vr)
 	AssertTrue(vr.IsBlocking(false), t)
 
-	// PQ self-signed account auto-populates PublicKey when constructed from ID
 	pqOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqOpPub, _ := pqOpKP.PublicKey()
@@ -106,8 +105,16 @@ func TestAccountClaimsCoverage(t *testing.T) {
 	pqUsrID, _ := pqUsrKP.ID()
 	pqUsrPub, _ := pqUsrKP.PublicKey()
 
+	// encode does not fill in public_key: an ID-only PQ account must be
+	// given its key through SetPrincipal
 	acPQSelf := NewAccountClaims(pqAccID)
 	AssertEquals("", acPQSelf.PublicKey, t)
+	_, err = acPQSelf.Encode(pqAccKP)
+	if !errors.Is(err, errPQSubjectRequiresPublicKey) || !strings.Contains(err.Error(), "SetPrincipal") {
+		t.Fatalf("expected missing public_key error naming SetPrincipal, got %v", err)
+	}
+	AssertEquals("", acPQSelf.PublicKey, t)
+	AssertNoError(acPQSelf.SetPrincipal(pqAccPub), t)
 	tokSelf, err := acPQSelf.Encode(pqAccKP)
 	AssertNoError(err, t)
 	AssertEquals(pqAccPub, acPQSelf.PublicKey, t)

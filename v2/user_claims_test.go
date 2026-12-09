@@ -16,6 +16,8 @@
 package jwt
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -491,8 +493,16 @@ func TestPQTrustChainAndKeyBinding(t *testing.T) {
 	opSKPub, _ := opSK.PublicKey()
 	opSKID, _ := opSK.ID()
 
-	// Self-signed PQ Operator auto-populates PublicKey even when constructed with ID only.
-	oc := NewOperatorClaims(opID)
+	// encode does not fill in public_key: an ID-only PQ operator is refused
+	ocID := NewOperatorClaims(opID)
+	_, err = ocID.Encode(opKP)
+	if !errors.Is(err, errPQSubjectRequiresPublicKey) || !strings.Contains(err.Error(), "ChangeIdentity") {
+		t.Fatalf("expected missing public_key error naming ChangeIdentity, got %v", err)
+	}
+	AssertEquals("", ocID.PublicKey, t)
+
+	// a PQ operator created from its full public key carries it
+	oc := NewOperatorClaims(opPub)
 	oc.SigningKeys.Add(opSKPub)
 	opTok, err := oc.Encode(opKP)
 	AssertNoError(err, t)
