@@ -596,3 +596,171 @@ func TestCheckClaimBindingsCoverage(t *testing.T) {
 	var m map[string]string
 	AssertNoError(json.Unmarshal([]byte(`{"k":"v"}`), &m), t)
 }
+
+func TestAdditionalDecoderCoverage(t *testing.T) {
+	opKP := createOperatorNKey(t)
+	opPub := publicKey(opKP, t)
+	accKP := createAccountNKey(t)
+	accPub := publicKey(accKP, t)
+	accKP2 := createAccountNKey(t)
+	accPub2 := publicKey(accKP2, t)
+	usrKP := createUserNKey(t)
+	usrPub := publicKey(usrKP, t)
+
+	pqOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqOpID, _ := pqOpKP.ID()
+	pqOpPub, _ := pqOpKP.PublicKey()
+
+	pqAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqAccID, _ := pqAccKP.ID()
+	pqAccPub, _ := pqAccKP.PublicKey()
+
+	pqUsrKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqUsrID, _ := pqUsrKP.ID()
+	pqUsrPub, _ := pqUsrKP.PublicKey()
+
+	pqSrvKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqSrvID, _ := pqSrvKP.ID()
+	pqSrvPub, _ := pqSrvKP.PublicKey()
+	pqSrvKP2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqSrvID2, _ := pqSrvKP2.ID()
+
+	// validateAccountPublicKey all branches
+	AssertError(validateAccountPublicKey("not-an-account", ""), t)
+	AssertError(validateAccountPublicKey(usrPub, ""), t)
+	AssertTrue(errors.Is(validateAccountPublicKey(pqAccID, ""), errPQSubjectRequiresPublicKey), t)
+	AssertError(validateAccountPublicKey(pqAccID, accPub), t)
+	AssertNoError(validateAccountPublicKey(pqAccID, pqAccPub), t)
+	AssertNoError(validateAccountPublicKey(accPub, ""), t)
+	AssertNoError(validateAccountPublicKey(accPub, accPub), t)
+	AssertNoError(validateAccountPublicKey(accPub, pqAccPub), t)
+	AssertError(validateAccountPublicKey(accPub, accPub2), t)
+
+	// UnverifiedToken.UnverifiedClaims nil/empty receiver
+	var nilUT *UnverifiedToken
+	AssertTrue(nilUT.UnverifiedClaims() == nil, t)
+	AssertTrue((&UnverifiedToken{}).UnverifiedClaims() == nil, t)
+
+	// parseEnvelope edge cases: oversized token, PQ v1, v1 with ed25519-nkey, generic newer version
+	_, err = ParseUnverified(strings.Repeat("a", MaxTokenSize+1))
+	AssertTrue(errors.Is(err, ErrTokenTooLarge), t)
+
+	pqV1Tok := buildRawV2Token(t, AlgorithmMLDSA44, pqOpKP, map[string]interface{}{
+		"sub": pqOpID, "iss": pqOpID,
+		"nats": map[string]interface{}{"type": OperatorClaim, "version": 1, "public_key": pqOpPub},
+	})
+	_, err = ParseUnverified(pqV1Tok)
+	AssertError(err, t)
+
+	v1EdNkeyTok := buildRawV2Token(t, AlgorithmNkey, opKP, map[string]interface{}{
+		"sub": opPub, "iss": opPub, "type": OperatorClaim,
+	})
+	_, err = ParseUnverified(v1EdNkeyTok)
+	AssertError(err, t)
+
+	futureGenTok := buildRawV2Token(t, AlgorithmNkey, opKP, map[string]interface{}{
+		"sub": opPub, "iss": opPub,
+		"nats": map[string]interface{}{"type": GenericClaim, "version": libVersion + 1},
+	})
+	_, err = ParseGenericUnverified(futureGenTok)
+	AssertError(err, t)
+
+	// checkClaimBindings: classical operator with PQ signing key, PQ operator with non-operator PQ signing key,
+	// PQ account with non-account PQ signing key, PQ auth request with server_id.id != issuer
+	tok := buildRawV2Token(t, AlgorithmNkey, opKP, map[string]interface{}{
+		"sub": opPub, "iss": opPub,
+		"nats": map[string]interface{}{
+			"type": OperatorClaim, "version": 2,
+			"signing_keys": []string{pqOpPub},
+		},
+	})
+	_, err = ParseUnverified(tok)
+	AssertError(err, t)
+
+	tok = buildRawV2Token(t, AlgorithmMLDSA44, pqOpKP, map[string]interface{}{
+		"sub": pqOpID, "iss": pqOpID,
+		"nats": map[string]interface{}{
+			"type": OperatorClaim, "version": 2, "public_key": pqOpPub,
+			"signing_keys": []string{pqAccPub},
+		},
+	})
+	_, err = ParseUnverified(tok)
+	AssertError(err, t)
+
+	tok = buildRawV2Token(t, AlgorithmMLDSA44, pqOpKP, map[string]interface{}{
+		"sub": pqAccID, "iss": pqOpID,
+		"nats": map[string]interface{}{
+			"type": AccountClaim, "version": 2, "public_key": pqAccPub,
+			"signing_keys": []string{pqUsrPub},
+		},
+	})
+	_, err = ParseUnverified(tok)
+	AssertError(err, t)
+
+	// PQ account / user missing public_key caught by checkClaimBindings
+	tok = buildRawV2Token(t, AlgorithmMLDSA44, pqOpKP, map[string]interface{}{
+		"sub": pqAccID, "iss": pqOpID,
+		"nats": map[string]interface{}{
+			"type": AccountClaim, "version": 2,
+		},
+	})
+	_, err = ParseUnverified(tok)
+	AssertError(err, t)
+
+	tok = buildRawV2Token(t, AlgorithmMLDSA44, pqAccKP, map[string]interface{}{
+		"sub": pqUsrID, "iss": pqAccID,
+		"nats": map[string]interface{}{
+			"type": UserClaim, "version": 2,
+		},
+	})
+	_, err = ParseUnverified(tok)
+	AssertError(err, t)
+
+	// Invalid field type in generic payload triggers json.Unmarshal error in loadClaims & genericClaimsFromPayload
+	tok = buildRawV2Token(t, AlgorithmNkey, opKP, map[string]interface{}{
+		"sub": opPub, "iss": opPub, "iat": "not-an-int",
+		"nats": map[string]interface{}{"type": GenericClaim, "version": 2},
+	})
+	_, err = ParseUnverified(tok)
+	AssertError(err, t)
+	_, err = ParseGenericUnverified(tok)
+	AssertError(err, t)
+
+	tok = buildRawV2Token(t, AlgorithmMLDSA44, pqSrvKP, map[string]interface{}{
+		"sub": pqSrvID, "iss": pqSrvID,
+		"nats": map[string]interface{}{
+			"type": AuthorizationRequestClaim, "version": 2,
+			"server_id": map[string]interface{}{"id": pqSrvID2, "public_key": pqSrvPub},
+		},
+	})
+	_, err = ParseUnverified(tok)
+	AssertError(err, t)
+
+	// verifyWithKey: V1 bad signature, V2 bad signature, wrong issuer key, missing issuer key for PQ
+	v1Tok := buildV1Token(t, opKP, map[string]interface{}{
+		"sub": accPub, "iss": opPub, "type": AccountClaim,
+	})
+	parts := strings.Split(v1Tok, ".")
+	badSig := encodeToString(make([]byte, 64))
+	_, err = Decode(parts[0] + "." + parts[1] + "." + badSig)
+	AssertTrue(errors.Is(err, errV1SignatureVerification), t)
+
+	v2Tok, err := NewAccountClaims(accPub).Encode(opKP)
+	AssertNoError(err, t)
+	parts = strings.Split(v2Tok, ".")
+	_, err = Decode(parts[0] + "." + parts[1] + "." + badSig)
+	AssertTrue(errors.Is(err, errV2SignatureVerification), t)
+
+	_, err = DecodeWithKey(v2Tok, accPub2)
+	AssertTrue(errors.Is(err, ErrAlgorithmMismatch), t)
+
+	pqAccTok, err := NewAccountClaims(pqAccPub).Encode(pqOpKP)
+	AssertNoError(err, t)
+	_, err = Decode(pqAccTok)
+	AssertTrue(errors.Is(err, ErrIssuerKeyRequired), t)
+}

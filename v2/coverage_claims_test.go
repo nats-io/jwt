@@ -18,6 +18,7 @@ package jwt
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -673,4 +674,180 @@ func TestExportsImportsSigningKeysTypesUserCoverage(t *testing.T) {
 	vr = CreateValidationResults()
 	ucNoPub.Validate(vr)
 	AssertTrue(vr.IsBlocking(false), t)
+}
+
+func TestAdditionalClaimsCoverage(t *testing.T) {
+	// ResponsePermission.Validate via Permissions.Validate
+	vr := CreateValidationResults()
+	(&Permissions{Resp: &ResponsePermission{MaxMsgs: 5, Expires: time.Second}}).Validate(vr)
+	AssertTrue(vr.IsEmpty(), t)
+
+	opKP := createOperatorNKey(t)
+	accKP := createAccountNKey(t)
+	accPub := publicKey(accKP, t)
+	accKP2 := createAccountNKey(t)
+	accPub2 := publicKey(accKP2, t)
+	usrKP := createUserNKey(t)
+	usrPub := publicKey(usrKP, t)
+	usrKP2 := createUserNKey(t)
+
+	pqAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqAccID, _ := pqAccKP.ID()
+	pqAccPub, _ := pqAccKP.PublicKey()
+
+	pqUsrKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqUsrPub, _ := pqUsrKP.PublicKey()
+	pqUsrKP2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+
+	// AccountClaims.PrincipalPublicKey / PrincipalID edge cases
+	var nilAC *AccountClaims
+	AssertEquals("", nilAC.PrincipalPublicKey(), t)
+	AssertEquals("", nilAC.PrincipalID(), t)
+
+	badPubAC := NewAccountClaims(accPub)
+	badPubAC.PublicKey = "not-a-valid-key"
+	AssertEquals("", badPubAC.PrincipalPublicKey(), t)
+	AssertEquals("", badPubAC.PrincipalID(), t)
+
+	pqIDOnlyAC := NewAccountClaims(pqAccID)
+	AssertEquals("", pqIDOnlyAC.PrincipalPublicKey(), t)
+	AssertEquals(pqAccID, pqIDOnlyAC.PrincipalID(), t)
+
+	// AccountClaims.DidSignWithStrict edge cases
+	AssertFalse(nilAC.DidSignWithStrict(nil, false), t)
+	ac := NewAccountClaims(accPub)
+	AssertFalse(ac.DidSignWithStrict(nil, false), t)
+	emptyIssUC := NewUserClaims(usrPub)
+	AssertFalse(ac.DidSignWithStrict(emptyIssUC, false), t)
+	genClaim := NewGenericClaims(usrPub)
+	genClaim.Issuer = accPub
+	AssertFalse(ac.DidSignWithStrict(genClaim, false), t)
+	// AccountClaims management claim signed by active principal is authorized even under strict
+	ac.StrictSigningKeyUsage = true
+	mgmt := NewAccountClaims(accPub)
+	mgmt.Issuer = accPub
+	AssertTrue(ac.DidSignWithStrict(mgmt, true), t)
+	mgmtOther := NewAccountClaims(accPub2)
+	mgmtOther.Issuer = accPub
+	AssertFalse(ac.DidSignWithStrict(mgmtOther, false), t)
+	// Wrong IssuerAccount rejected
+	wrongAccUC := NewUserClaims(usrPub)
+	wrongAccUC.Issuer = accPub
+	wrongAccUC.IssuerAccount = accPub2
+	AssertFalse(ac.DidSignWithStrict(wrongAccUC, false), t)
+
+	// Account.Validate: Trace sampling default & invalid, plus revocation warning (classical) vs error (PQ)
+	traceAC := NewAccountClaims(accPub)
+	traceAC.Trace = &MsgTrace{Destination: "trace.dest", Sampling: 0}
+	traceAC.Revoke("not-a-user-id")
+	vr = CreateValidationResults()
+	traceAC.Validate(vr)
+	AssertEquals(100, traceAC.Trace.Sampling, t)
+	AssertFalse(vr.IsBlocking(false), t)
+	AssertTrue(len(vr.Warnings()) > 0, t)
+
+	pqRevAC := NewAccountClaims(pqAccPub)
+	pqRevAC.Revoke("not-a-user-id")
+	vr = CreateValidationResults()
+	pqRevAC.Validate(vr)
+	AssertTrue(vr.IsBlocking(false), t)
+
+	// StrictSigningKeyUsage with no signing keys
+	strictNoSK := NewAccountClaims(accPub)
+	strictNoSK.StrictSigningKeyUsage = true
+	vr = CreateValidationResults()
+	strictNoSK.Validate(vr)
+	AssertTrue(vr.IsBlocking(false), t)
+
+	// SigningKeys.UnmarshalJSON: invalid element type & PQ duplicates
+	var skOut SigningKeys
+	AssertError(skOut.UnmarshalJSON([]byte(`[123]`)), t)
+	AssertError(skOut.UnmarshalJSON([]byte(fmt.Sprintf(`[%q,%q]`, pqAccPub, pqAccPub))), t)
+	AssertError(skOut.UnmarshalJSON([]byte(fmt.Sprintf(`[{"kind":"user_scope","key":%q,"role":"r1"},{"kind":"user_scope","key":%q,"role":"r2"}]`, pqAccPub, pqAccPub))), t)
+
+	// claimNoun default branch & checkEncodeIdentity with nil pair
+	AssertEquals("claim", claimNoun(NewGenericClaims(accPub)), t)
+	AssertNoError(checkEncodeIdentity(NewAccountClaims(accPub), nil, nil, ""), t)
+
+	// DecodeActivationClaims error paths
+	opTok, err := NewOperatorClaims(publicKey(opKP, t)).Encode(opKP)
+	AssertNoError(err, t)
+	_, err = DecodeActivationClaims("not.a.jwt")
+	AssertError(err, t)
+	_, err = DecodeActivationClaims(opTok)
+	AssertError(err, t)
+
+	// formatUserConfigFromClaims / FormatUserConfigWithKey error and PQ success paths
+	accSeed, err := accKP.Seed()
+	AssertNoError(err, t)
+	usrSeed, err := usrKP.Seed()
+	AssertNoError(err, t)
+	usrSeed2, err := usrKP2.Seed()
+	AssertNoError(err, t)
+	pqUsrSeed, err := pqUsrKP.Seed()
+	AssertNoError(err, t)
+	pqUsrSeed2, err := pqUsrKP2.Seed()
+	AssertNoError(err, t)
+
+	accTok, err := NewAccountClaims(accPub).Encode(opKP)
+	AssertNoError(err, t)
+	_, err = FormatUserConfig(accTok, usrSeed)
+	AssertError(err, t)
+
+	usrTok, err := NewUserClaims(usrPub).Encode(accKP)
+	AssertNoError(err, t)
+	_, err = FormatUserConfig(usrTok, accSeed)
+	AssertError(err, t)
+	_, err = FormatUserConfig(usrTok, []byte("SUINVALIDSEED"))
+	AssertError(err, t)
+	_, err = FormatUserConfig(usrTok, usrSeed2)
+	AssertError(err, t)
+
+	pqUsrTok, err := NewUserClaims(pqUsrPub).Encode(pqAccKP)
+	AssertNoError(err, t)
+	_, err = FormatUserConfigWithKey(pqUsrTok, pqUsrSeed2, pqAccPub)
+	AssertError(err, t)
+	ucBadPub := NewUserClaims(usrPub)
+	ucBadPub.PublicKey = "wrong-pub"
+	_, err = formatUserConfigFromClaims(ucBadPub, usrTok, usrSeed)
+	AssertError(err, t)
+	creds, err := FormatUserConfigWithKey(pqUsrTok, pqUsrSeed, pqAccPub)
+	AssertNoError(err, t)
+	AssertTrue(len(creds) > 0, t)
+
+	// AuthorizationRequestClaims.EncodeWithSigner edge cases
+	srvKP, err := nkeys.CreateServer()
+	AssertNoError(err, t)
+	srvPub := publicKey(srvKP, t)
+	pqSrvKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqSrvPub, _ := pqSrvKP.PublicKey()
+	pqSrvKP2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	AssertNoError(err, t)
+	pqSrvID2, _ := pqSrvKP2.ID()
+	pqSrvPub2, _ := pqSrvKP2.PublicKey()
+
+	req := NewAuthorizationRequestClaims(srvPub)
+	req.Server.PublicKey = srvPub
+	_, err = req.Encode(srvKP)
+	AssertNoError(err, t)
+	AssertEquals("", req.Server.PublicKey, t)
+
+	reqBadClassic := NewAuthorizationRequestClaims(srvPub)
+	reqBadClassic.Server.PublicKey = pqSrvPub
+	_, err = reqBadClassic.Encode(srvKP)
+	AssertError(err, t)
+
+	reqBadPQID := NewAuthorizationRequestClaims(pqSrvPub)
+	reqBadPQID.Server.ID = pqSrvID2
+	_, err = reqBadPQID.Encode(pqSrvKP)
+	AssertError(err, t)
+
+	reqBadPQPub := NewAuthorizationRequestClaims(pqSrvPub)
+	reqBadPQPub.Server.PublicKey = pqSrvPub2
+	_, err = reqBadPQPub.Encode(pqSrvKP)
+	AssertError(err, t)
 }
