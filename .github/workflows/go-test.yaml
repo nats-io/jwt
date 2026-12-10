@@ -29,6 +29,13 @@ jobs:
           check-latest: true
           cache-dependency-path: v2/go.sum
 
+      - name: Check Version matches tag
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: |
+          cd v2
+          go test -v -run '^TestVersionMatchesTag$' .
+        if: matrix.canonical && github.ref_type == 'tag'
+
       - name: Run staticcheck
         uses: dominikh/staticcheck-action@v1.4.1
         with:
