@@ -32,7 +32,16 @@ func TestVersion(t *testing.T) {
 }
 
 func TestVersionMatchesTag(t *testing.T) {
-	tag := os.Getenv("TRAVIS_TAG")
+	var tag string
+	if os.Getenv("GITHUB_REF_TYPE") == "tag" {
+		tag = os.Getenv("GITHUB_REF_NAME")
+	}
+	if tag == "" && strings.HasPrefix(os.Getenv("GITHUB_REF"), "refs/tags/") {
+		tag = strings.TrimPrefix(os.Getenv("GITHUB_REF"), "refs/tags/")
+	}
+	if tag == "" {
+		tag = os.Getenv("TRAVIS_TAG")
+	}
 	if tag == "" {
 		t.SkipNow()
 	}
@@ -42,7 +51,7 @@ func TestVersionMatchesTag(t *testing.T) {
 	if len(tag) < 2 || tag[0] != 'v' {
 		t.Fatalf("Expect tag to start with `v`, tag is: %s", tag)
 	}
-	// Look only at tag from current 'v', that is v1 for this file.
+	// Look only at tag from current 'v', that is v2 for this module.
 	if tag[1] != '2' {
 		// Ignore, it is not a v2 tag.
 		return
