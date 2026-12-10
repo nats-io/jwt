@@ -233,16 +233,10 @@ func (c *ClaimsData) String(claim interface{}) string {
 }
 
 func signJWTBytes(kp nkeys.KeyPair, toSign []byte) ([]byte, error) {
-	if kp.Algorithm().IsPostQuantum() {
-		return kp.SignWithContext(toSign, nkeys.ContextJWTV2)
-	}
 	return kp.Sign(toSign)
 }
 
 func verifyJWTBytes(kp nkeys.KeyPair, toSign, sig []byte) error {
-	if kp.Algorithm().IsPostQuantum() {
-		return kp.VerifyWithContext(toSign, sig, nkeys.ContextJWTV2)
-	}
 	return kp.Verify(toSign, sig)
 }
 

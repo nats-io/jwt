@@ -13,7 +13,7 @@ NKeys supports post-quantum [ML-DSA (FIPS 204)](https://csrc.nist.gov/pubs/fips/
 
 ### Supported Algorithms & Policy Controls
 
-- **Emitted JOSE** **`alg`** **values (`SigningAlgorithms()`)**: `"ML-DSA-44"`, `"ML-DSA-65"`, `"ML-DSA-87"` (exact-case pure ML-DSA using RFC 9964 algorithm identifiers with FIPS 204 domain-separation context `"NATS jwt v2"` / `nkeys.ContextJWTV2`) and `"ed25519-nkey"`.
+- **Emitted JOSE** **`alg`** **values (`SigningAlgorithms()`)**: `"ML-DSA-44"`, `"ML-DSA-65"`, `"ML-DSA-87"` (exact-case pure ML-DSA per RFC 9964 with empty FIPS 204 context `""`) and `"ed25519-nkey"`.
 - **Accepted decode** **`alg`** **values (`AllowedAlgorithms()`)**: all signing algorithms plus legacy v1 `"ed25519"` (decode-only). Any algorithm not in `AllowedAlgorithms()` is rejected at parse time; callers can validate configured algorithm names with `IsAllowedAlgorithm(alg)` and restrict verification per call with `WithAllowedAlgorithms(algs...)`.
 - **Top-down monotonic rule**: classical Ed25519 signers cannot issue post-quantum `Operator`, `Account`, or `User` claims or accounts carrying post-quantum `public_key` / `signing_keys`; classical `Operator` subjects cannot list post-quantum signing keys. Existing classical `Account` subjects (`sub = A_old`) remain immutable forever and migrate to PQ by rotating `Account.PublicKey` (and/or adding PQ `SigningKeys`) under a PQ Operator signature.
 

@@ -654,7 +654,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 		ocSignFn := NewOperatorClaims(signerPub)
 		tok, err := ocSignFn.EncodeWithSigner(pubOnlyPQ, func(pub string, data []byte) ([]byte, error) {
 			AssertEquals(signerPub, pub, t)
-			return signerKP.SignWithContext(data, nkeys.ContextJWTV2)
+			return signerKP.Sign(data)
 		})
 		AssertNoError(err, t)
 		decOp, err := DecodeOperatorClaims(tok)
@@ -662,7 +662,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 		AssertEquals(signerID, decOp.Subject, t)
 
 		if _, err := ocSignFn.EncodeWithSigner(pubOnlyPQ, func(pub string, data []byte) ([]byte, error) {
-			return wrongKP.SignWithContext(data, nkeys.ContextJWTV2)
+			return wrongKP.Sign(data)
 		}); err == nil {
 			t.Fatalf("expected EncodeWithSigner to reject wrong %s SignFn signature", alg)
 		}
@@ -674,7 +674,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 	srvID, _ := srvKP.ID()
 	srvPub, _ := srvKP.PublicKey()
 	reqV3Pay := encodeToString([]byte(fmt.Sprintf(`{"iss":%q,"sub":%q,"nats":{"server_id":{"id":%q,"public_key":%q},"type":"authorization_request","version":3}}`, srvID, edPub, srvID, srvPub)))
-	reqV3Sig, err := srvKP.SignWithContext([]byte(pqHdr+"."+reqV3Pay), nkeys.ContextJWTV2)
+	reqV3Sig, err := srvKP.Sign([]byte(pqHdr + "." + reqV3Pay))
 	AssertNoError(err, t)
 	if _, err := DecodeAuthorizationRequestClaims(pqHdr + "." + reqV3Pay + "." + encodeToString(reqV3Sig)); err == nil {
 		t.Fatal("expected DecodeAuthorizationRequestClaims to reject version != 2")
@@ -925,7 +925,7 @@ func TestDecodeLegacyEd25519HeaderOnV2Token(t *testing.T) {
 	payload, err = json.Marshal(uc)
 	AssertNoError(err, t)
 	signing = h + "." + encodeToString(payload)
-	sig, err = pqKP.SignWithContext([]byte(signing), nkeys.ContextJWTV2)
+	sig, err = pqKP.Sign([]byte(signing))
 	AssertNoError(err, t)
 	if _, err := DecodeUserClaims(signing + "." + encodeToString(sig)); !errors.Is(err, ErrAlgorithmMismatch) {
 		t.Fatalf("expected ErrAlgorithmMismatch for a legacy header with an ML-DSA issuer, got %v", err)

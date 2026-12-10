@@ -26,7 +26,7 @@ import (
 
 const (
 	// Version is semantic version.
-	Version = "2.4.0"
+	Version = "2.9.1"
 
 	// TokenTypeJwt is the JWT token type supported JWT tokens
 	// encoded and decoded by this library
