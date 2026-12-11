@@ -17,6 +17,7 @@ package jwt
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"sort"
@@ -151,10 +152,18 @@ func (sk *SigningKeys) MarshalJSON() ([]byte, error) {
 	return json.Marshal(a)
 }
 
+// UnmarshalJSON reads an array of signing keys and scopes, decoding with the
+// encoding/json defaults.
 func (sk *SigningKeys) UnmarshalJSON(data []byte) error {
+	return sk.unmarshalJSON(data, json.DefaultOptionsV1())
+}
+
+// unmarshalJSON reads an array of signing keys and scopes, decoding with opts.
+// Token decoding passes the strict options (see unmarshalStrict).
+func (sk *SigningKeys) unmarshalJSON(data []byte, opts jsonv2.Options) error {
 	// read an array - we can have a string or an object
 	var a []interface{}
-	if err := json.Unmarshal(data, &a); err != nil {
+	if err := jsonv2.Unmarshal(data, &a, opts); err != nil {
 		return err
 	}
 	parsed := make(SigningKeys, len(a))
@@ -176,7 +185,7 @@ func (sk *SigningKeys) UnmarshalJSON(data []byte) error {
 			switch v["kind"] {
 			case UserScopeType.String():
 				us := NewUserScope()
-				if err := json.Unmarshal(d, &us); err != nil {
+				if err := jsonv2.Unmarshal(d, &us, opts); err != nil {
 					return err
 				}
 				if existing, dup := parsed[us.Key]; dup {

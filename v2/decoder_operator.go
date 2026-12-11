@@ -16,7 +16,6 @@
 package jwt
 
 import (
-	"encoding/json"
 	"fmt"
 )
 
@@ -31,13 +30,13 @@ func loadOperator(data []byte, version int) (*OperatorClaims, error) {
 	switch version {
 	case 1:
 		var v1a v1OperatorClaims
-		if err := json.Unmarshal(data, &v1a); err != nil {
+		if err := unmarshalStrict(data, &v1a); err != nil {
 			return nil, err
 		}
 		return v1a.Migrate()
 	case 2:
 		var v2a OperatorClaims
-		if err := json.Unmarshal(data, &v2a); err != nil {
+		if err := unmarshalStrict(data, &v2a); err != nil {
 			return nil, err
 		}
 		return &v2a, nil

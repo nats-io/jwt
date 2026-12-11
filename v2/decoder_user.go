@@ -16,7 +16,6 @@
 package jwt
 
 import (
-	"encoding/json"
 	"fmt"
 )
 
@@ -45,13 +44,13 @@ func loadUser(data []byte, version int) (*UserClaims, error) {
 		var v1a v1UserClaims
 		v1a.Limits = Limits{NatsLimits: NatsLimits{NoLimit, NoLimit, NoLimit}}
 		v1a.Max = NoLimit
-		if err := json.Unmarshal(data, &v1a); err != nil {
+		if err := unmarshalStrict(data, &v1a); err != nil {
 			return nil, err
 		}
 		return v1a.Migrate()
 	case 2:
 		var v2a UserClaims
-		if err := json.Unmarshal(data, &v2a); err != nil {
+		if err := unmarshalStrict(data, &v2a); err != nil {
 			return nil, err
 		}
 		return &v2a, nil

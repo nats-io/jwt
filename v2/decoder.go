@@ -16,7 +16,6 @@
 package jwt
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -33,23 +32,63 @@ const MaxTokenSize = 1024 * 1024 // 1MB
 // ErrTokenTooLarge is returned when a token exceeds MaxTokenSize
 var ErrTokenTooLarge = errors.New("token too large")
 
+// identifier holds the members that decide how a payload is decoded: the
+// top-level "type" of a v1 payload, and "type" and "version" inside "nats".
+//
+// Its decoders compare only what they use (see unmarshalStrictKey): the route
+// in loadClaims, the version in parseEnvelope for the generic decoders. The
+// second decode reads these members as encoding/json (v1) does, the last of
+// repeated names winning. A case variant among the data of GenericClaims, such
+// as "Type", "Tags" or "Version", is therefore accepted unless encoding/json
+// would read a different route or version from it. GenericClaims.Encode sorts
+// map keys, so it writes "version" after a "Version" key, and such tokens are
+// accepted. A parser that matches names ignoring case and lets the first of
+// repeated names win can still read a different route from some accepted
+// tokens, for example from {"Type":"user","type":"order"} inside "nats", or
+// from "TYPE" next to the top-level "type" of a v1 token. Earlier releases
+// accepted the same tokens with the same reading.
 type identifier struct {
-	Type          ClaimType `json:"type,omitempty"`
-	GenericFields `json:"nats,omitempty"`
+	Type ClaimType      `json:"type,omitempty"`
+	Nats identifierNats `json:"nats,omitempty"`
+}
+
+type identifierNats struct {
+	Type    ClaimType `json:"type,omitempty"`
+	Version int       `json:"version,omitempty"`
 }
 
 func (i *identifier) Kind() ClaimType {
 	if i.Type != "" {
 		return i.Type
 	}
-	return i.GenericFields.Type
+	return i.Nats.Type
 }
 
 func (i *identifier) Version() int {
 	if i.Type != "" {
 		return 1
 	}
-	return i.GenericFields.Version
+	return i.Nats.Version
+}
+
+// claimsRoute is the claims type and version loadClaims decodes a payload as.
+type claimsRoute struct {
+	kind    ClaimType
+	version int
+}
+
+// route returns the claims type and version loadClaims decodes the payload
+// as. It lists the types loadClaims has a case for. Every other type is
+// decoded as GenericClaims and reported as GenericClaim, so two payloads that
+// both decode as GenericClaims have the same route.
+func (i *identifier) route() claimsRoute {
+	switch k := i.Kind(); k {
+	case OperatorClaim, AccountClaim, UserClaim, ActivationClaim,
+		AuthorizationRequestClaim, AuthorizationResponseClaim, "cluster", "server":
+		return claimsRoute{k, i.Version()}
+	default:
+		return claimsRoute{GenericClaim, i.Version()}
+	}
 }
 
 type v1ClaimsDataDeletedFields struct {
@@ -191,8 +230,9 @@ func parseEnvelope(token string, asGeneric bool) (*parsedEnvelope, error) {
 	)
 
 	if asGeneric {
+		// The generic decoders use only the version (see identifier).
 		var id identifier
-		if err := json.Unmarshal(data, &id); err != nil {
+		if err := unmarshalStrictKey(data, &id, (*identifier).Version); err != nil {
 			return nil, err
 		}
 		ver = id.Version()
@@ -249,25 +289,32 @@ func (e *parsedEnvelope) freshClaim() (Claims, error) {
 }
 
 // genericClaimsFromPayload decodes data as GenericClaims. For a v1 token the
-// top level type and tags are kept in Data.
+// top level type and tags are kept in Data. Top-level members it does not
+// keep are unknown members, so case variants of them are accepted.
 func genericClaimsFromPayload(data []byte, isV1 bool) (*GenericClaims, error) {
+	if !isV1 {
+		var gc GenericClaims
+		if err := unmarshalStrict(data, &gc); err != nil {
+			return nil, err
+		}
+		return &gc, nil
+	}
 	gc := struct {
 		GenericClaims
-		GenericFields
+		Tags TagList   `json:"tags,omitempty"`
+		Type ClaimType `json:"type,omitempty"`
 	}{}
-	if err := json.Unmarshal(data, &gc); err != nil {
+	if err := unmarshalStrict(data, &gc); err != nil {
 		return nil, err
 	}
-	if isV1 {
-		if gc.GenericClaims.Data == nil {
-			gc.GenericClaims.Data = make(map[string]interface{})
-		}
-		if tp := gc.GenericFields.Type; tp != "" {
-			gc.GenericClaims.Data["type"] = string(tp)
-		}
-		if tp := gc.GenericFields.Tags; len(tp) != 0 {
-			gc.GenericClaims.Data["tags"] = tp
-		}
+	if gc.Data == nil {
+		gc.Data = make(map[string]interface{})
+	}
+	if tp := gc.Type; tp != "" {
+		gc.Data["type"] = string(tp)
+	}
+	if tp := gc.Tags; len(tp) != 0 {
+		gc.Data["tags"] = tp
 	}
 	return &gc.GenericClaims, nil
 }
@@ -663,41 +710,44 @@ func DecodeWithResolver(token string, resolve KeyResolver, opts ...VerifyOption)
 }
 
 func loadClaims(data []byte) (int, Claims, error) {
+	// Only the route is compared here (see identifier); the decode of the
+	// claims below compares the rest.
 	var id identifier
-	if err := json.Unmarshal(data, &id); err != nil {
+	if err := unmarshalStrictKey(data, &id, (*identifier).route); err != nil {
 		return -1, nil, err
 	}
+	r := id.route()
 
-	if id.Version() > libVersion {
+	if r.version > libVersion {
 		return -1, nil, errors.New("JWT was generated by a newer version ")
 	}
 
 	var claim Claims
 	var err error
-	switch id.Kind() {
+	switch r.kind {
 	case OperatorClaim:
-		claim, err = loadOperator(data, id.Version())
+		claim, err = loadOperator(data, r.version)
 	case AccountClaim:
-		claim, err = loadAccount(data, id.Version())
+		claim, err = loadAccount(data, r.version)
 	case UserClaim:
-		claim, err = loadUser(data, id.Version())
+		claim, err = loadUser(data, r.version)
 	case ActivationClaim:
-		claim, err = loadActivation(data, id.Version())
+		claim, err = loadActivation(data, r.version)
 	case AuthorizationRequestClaim:
-		claim, err = loadAuthorizationRequest(data, id.Version())
+		claim, err = loadAuthorizationRequest(data, r.version)
 	case AuthorizationResponseClaim:
-		claim, err = loadAuthorizationResponse(data, id.Version())
+		claim, err = loadAuthorizationResponse(data, r.version)
 	case "cluster":
 		return -1, nil, errors.New("ClusterClaims are not supported")
 	case "server":
 		return -1, nil, errors.New("ServerClaims are not supported")
 	default:
 		var gc GenericClaims
-		if err := json.Unmarshal(data, &gc); err != nil {
+		if err := unmarshalStrict(data, &gc); err != nil {
 			return -1, nil, err
 		}
-		return id.Version(), &gc, nil
+		return r.version, &gc, nil
 	}
 
-	return id.Version(), claim, err
+	return r.version, claim, err
 }

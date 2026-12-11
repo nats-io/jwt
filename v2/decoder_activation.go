@@ -15,7 +15,6 @@
 package jwt
 
 import (
-	"encoding/json"
 	"fmt"
 )
 
@@ -42,13 +41,13 @@ func loadActivation(data []byte, version int) (*ActivationClaims, error) {
 		var v1a v1ActivationClaims
 		v1a.Max = NoLimit
 		v1a.Payload = NoLimit
-		if err := json.Unmarshal(data, &v1a); err != nil {
+		if err := unmarshalStrict(data, &v1a); err != nil {
 			return nil, err
 		}
 		return v1a.Migrate()
 	case 2:
 		var v2a ActivationClaims
-		if err := json.Unmarshal(data, &v2a); err != nil {
+		if err := unmarshalStrict(data, &v2a); err != nil {
 			return nil, err
 		}
 		return &v2a, nil
