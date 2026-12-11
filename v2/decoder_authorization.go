@@ -19,23 +19,23 @@ import (
 	"fmt"
 )
 
-func loadAuthorizationRequest(data []byte, version int) (*AuthorizationRequestClaims, error) {
+func loadAuthorizationRequest(data []byte, version int, unmarshal func([]byte, any) error) (*AuthorizationRequestClaims, error) {
 	if version != libVersion {
 		return nil, fmt.Errorf("authorization request claims require version %d - received %d", libVersion, version)
 	}
 	var ac AuthorizationRequestClaims
-	if err := unmarshalStrict(data, &ac); err != nil {
+	if err := unmarshal(data, &ac); err != nil {
 		return nil, err
 	}
 	return &ac, nil
 }
 
-func loadAuthorizationResponse(data []byte, version int) (*AuthorizationResponseClaims, error) {
+func loadAuthorizationResponse(data []byte, version int, unmarshal func([]byte, any) error) (*AuthorizationResponseClaims, error) {
 	if version != libVersion {
 		return nil, fmt.Errorf("authorization response claims require version %d - received %d", libVersion, version)
 	}
 	var ac AuthorizationResponseClaims
-	if err := unmarshalStrict(data, &ac); err != nil {
+	if err := unmarshal(data, &ac); err != nil {
 		return nil, err
 	}
 	return &ac, nil

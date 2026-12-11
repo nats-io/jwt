@@ -30,18 +30,18 @@ type v1NatsAccount struct {
 	Revocations RevocationList `json:"revocations,omitempty"`
 }
 
-func loadAccount(data []byte, version int) (*AccountClaims, error) {
+func loadAccount(data []byte, version int, unmarshal func([]byte, any) error) (*AccountClaims, error) {
 	switch version {
 	case 1:
 		var v1a v1AccountClaims
-		if err := unmarshalStrict(data, &v1a); err != nil {
+		if err := unmarshal(data, &v1a); err != nil {
 			return nil, err
 		}
 		return v1a.Migrate()
 	case 2:
 		var v2a AccountClaims
 		v2a.SigningKeys = make(SigningKeys)
-		if err := unmarshalStrict(data, &v2a); err != nil {
+		if err := unmarshal(data, &v2a); err != nil {
 			return nil, err
 		}
 		if len(v2a.Limits.JetStreamTieredLimits) > 0 {

@@ -45,36 +45,25 @@ var strictOpts = jsonv2.JoinOptions(
 // repeated names.
 var foldOpts = jsonv2.JoinOptions(strictOpts, jsonv2.MatchCaseInsensitiveNames(true))
 
-// routeFoldOpts are foldOpts with repeated names allowed, the last one
-// winning: the encoding/json (v1) rules. unmarshalStrictKey reads the members
-// that decide how a payload is decoded with them.
-var routeFoldOpts = jsonv2.JoinOptions(foldOpts, jsontext.AllowDuplicateNames(true))
+// signingKeysUnmarshalers carries the options of a token decode into
+// SigningKeys, whose UnmarshalJSON decodes its value again with the
+// encoding/json defaults. SigningKeys is the only custom unmarshaler in this
+// package that decodes into a struct, so it is the only one whose member names
+// the options must reach. Only token decoding installs it: code that calls
+// encoding/json or encoding/json/v2 on this package's types decodes as before.
+// Repeated names inside any value are refused before any unmarshaler runs,
+// because the whole document is checked first.
+var signingKeysUnmarshalers = jsonv2.WithUnmarshalers(
+	jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, sk *SigningKeys) error {
+		b, err := dec.ReadValue()
+		if err == nil {
+			err = sk.unmarshalJSON(b, dec.Options())
+		}
+		return err
+	}))
 
-// signingKeysWith carries opts into SigningKeys, whose UnmarshalJSON decodes
-// its value again with the encoding/json defaults. SigningKeys is the only
-// custom unmarshaler in this package that decodes into a struct, so it is the
-// only one whose member names the options must reach. Repeated names inside
-// any value are refused before any unmarshaler runs, because the whole
-// document is checked first.
-func signingKeysWith(opts jsonv2.Options) jsonv2.Options {
-	return jsonv2.WithUnmarshalers(
-		jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, sk *SigningKeys) error {
-			b, err := dec.ReadValue()
-			if err == nil {
-				err = sk.unmarshalJSON(b, opts)
-			}
-			return err
-		}))
-}
-
-var (
-	strictUnmarshalers    = signingKeysWith(strictOpts)
-	foldUnmarshalers      = signingKeysWith(foldOpts)
-	routeFoldUnmarshalers = signingKeysWith(routeFoldOpts)
-)
-
-// unmarshalStrict decodes the JSON of a token header or claims payload into v,
-// a non-nil pointer, with strictOpts. It then decodes the same JSON again,
+// unmarshalStrict decodes the JSON of a token claims payload into v, a
+// non-nil pointer, with strictOpts. It then decodes the same JSON again,
 // matching member names as encoding/json (v1) does, and returns
 // ErrCaseVariantMember if that fails or reads a different value. A member
 // whose name differs from a known member name only in case is therefore
@@ -88,37 +77,41 @@ var (
 // The second decode starts from a shallow copy of the value v held before, so
 // defaults a caller set first compare equal. Callers set only scalar defaults
 // or an empty SigningKeys map, which decoding replaces.
-//
-// Only token decoding uses these rules: code that calls encoding/json or
-// encoding/json/v2 on this package's types decodes as before.
 func unmarshalStrict(data []byte, v any) error {
 	target := reflect.ValueOf(v).Elem()
 	folded := reflect.New(target.Type())
 	folded.Elem().Set(target)
-	if err := jsonv2.Unmarshal(data, v, strictOpts, strictUnmarshalers); err != nil {
+	if err := jsonv2.Unmarshal(data, v, strictOpts, signingKeysUnmarshalers); err != nil {
 		return err
 	}
-	if err := jsonv2.Unmarshal(data, folded.Interface(), foldOpts, foldUnmarshalers); err != nil ||
-		!reflect.DeepEqual(target.Interface(), folded.Elem().Interface()) {
+	if err := jsonv2.Unmarshal(data, folded.Interface(), foldOpts, signingKeysUnmarshalers); err != nil ||
+		!reflect.DeepEqual(v, folded.Interface()) {
 		return ErrCaseVariantMember
 	}
 	return nil
 }
 
+// unmarshalAgain decodes data that unmarshalStrict already accepted for a
+// value with the same presets. Decoding is deterministic, so the strict decode
+// alone reads the same value again, and the comparison is skipped.
+func unmarshalAgain(data []byte, v any) error {
+	return jsonv2.Unmarshal(data, v, strictOpts, signingKeysUnmarshalers)
+}
+
 // unmarshalStrictKey is unmarshalStrict for a caller that uses only key(v) of
-// the decoded value. Its second decode uses routeFoldOpts, so it reads the
-// JSON exactly as encoding/json (v1) does: names matched ignoring case, and
-// the last of repeated names winning. It returns ErrCaseVariantMember if that
-// decode fails or gives a different key. A case variant is therefore accepted
-// unless it changes the key encoding/json would read, even next to the exact
-// member it folds to. Exact repeated names are still refused by the first
-// decode.
+// the decoded value, which must not hold SigningKeys. Its second decode reads
+// the JSON exactly as encoding/json (v1) does: names matched ignoring case,
+// and the last of repeated names winning. It returns ErrCaseVariantMember if
+// that decode fails or gives a different key. A case variant is therefore
+// accepted unless it changes the key encoding/json would read, even next to
+// the exact member it folds to. Exact repeated names are still refused by the
+// first decode.
 func unmarshalStrictKey[T any, K comparable](data []byte, v *T, key func(*T) K) error {
 	folded := *v
-	if err := jsonv2.Unmarshal(data, v, strictOpts, strictUnmarshalers); err != nil {
+	if err := jsonv2.Unmarshal(data, v, strictOpts); err != nil {
 		return err
 	}
-	if err := jsonv2.Unmarshal(data, &folded, routeFoldOpts, routeFoldUnmarshalers); err != nil || key(v) != key(&folded) {
+	if err := jsonv2.Unmarshal(data, &folded, json.DefaultOptionsV1()); err != nil || key(v) != key(&folded) {
 		return ErrCaseVariantMember
 	}
 	return nil

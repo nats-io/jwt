@@ -26,17 +26,17 @@ type v1NatsOperator struct {
 	SystemAccount       string     `json:"system_account,omitempty"`
 }
 
-func loadOperator(data []byte, version int) (*OperatorClaims, error) {
+func loadOperator(data []byte, version int, unmarshal func([]byte, any) error) (*OperatorClaims, error) {
 	switch version {
 	case 1:
 		var v1a v1OperatorClaims
-		if err := unmarshalStrict(data, &v1a); err != nil {
+		if err := unmarshal(data, &v1a); err != nil {
 			return nil, err
 		}
 		return v1a.Migrate()
 	case 2:
 		var v2a OperatorClaims
-		if err := unmarshalStrict(data, &v2a); err != nil {
+		if err := unmarshal(data, &v2a); err != nil {
 			return nil, err
 		}
 		return &v2a, nil

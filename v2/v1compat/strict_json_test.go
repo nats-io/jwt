@@ -44,9 +44,9 @@ func tokenJSON(t *testing.T, token string) (string, string) {
 	return string(h), string(p)
 }
 
-// signJSON signs a token whose header and payload are the given JSON texts,
+// signV1JSON signs a token whose header and payload are the given JSON texts,
 // so a test can write member names and bytes encoding never writes.
-func signJSON(t *testing.T, kp nkeys.KeyPair, header, payload string) string {
+func signV1JSON(t *testing.T, kp nkeys.KeyPair, header, payload string) string {
 	t.Helper()
 	p := encodeToString([]byte(payload))
 	sig, err := kp.Sign([]byte(p))
@@ -92,7 +92,7 @@ func TestStrictJSONUserClaims(t *testing.T) {
 	}
 	wantAllow := map[string]string{"DecodeUserClaims": "public.>", "DecodeGeneric": "[public.>]"}
 
-	token := signJSON(t, akp, header, payload)
+	token := signV1JSON(t, akp, header, payload)
 	for dn, d := range decoders {
 		c, allow, err := d(token)
 		if err != nil {
@@ -118,7 +118,7 @@ func TestStrictJSONUserClaims(t *testing.T) {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		AssertEquals(tc.v1, tc.get(&v1), t)
-		token := signJSON(t, akp, header, tc.payload)
+		token := signV1JSON(t, akp, header, tc.payload)
 		for dn, d := range decoders {
 			if _, _, err := d(token); !errors.Is(err, errCaseVariantMember) {
 				t.Fatalf("%s %s: got error %v, want %v", tc.name, dn, err, errCaseVariantMember)
@@ -136,7 +136,7 @@ func TestStrictJSONUserClaims(t *testing.T) {
 		if err := json.Unmarshal([]byte(p), &v1); err != nil {
 			t.Fatalf("%s: encoding/json refused it too: %v", name, err)
 		}
-		token := signJSON(t, akp, header, p)
+		token := signV1JSON(t, akp, header, p)
 		for dn, d := range decoders {
 			if _, _, err := d(token); err == nil {
 				t.Fatalf("%s %s: expected the token to be refused", name, dn)
@@ -157,7 +157,7 @@ func TestStrictJSONUserClaims(t *testing.T) {
 		if err := json.Unmarshal([]byte(p), &v1); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		token := signJSON(t, akp, header, p)
+		token := signV1JSON(t, akp, header, p)
 		for dn, d := range decoders {
 			c, _, err := d(token)
 			if err != nil {
@@ -175,7 +175,7 @@ func TestStrictJSONHeader(t *testing.T) {
 	uc := NewUserClaims(publicKey(createUserNKey(t), t))
 	_, payload := tokenJSON(t, encode(uc, akp, t))
 
-	if _, err := DecodeUserClaims(signJSON(t, akp, `{"typ":"jwt","alg":"ed25519","kid":"x"}`, payload)); err != nil {
+	if _, err := DecodeUserClaims(signV1JSON(t, akp, `{"typ":"jwt","alg":"ed25519","kid":"x"}`, payload)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -191,12 +191,12 @@ func TestStrictJSONHeader(t *testing.T) {
 		if v1.Algorithm != "bogus" && v1.Type != "bogus" {
 			t.Fatalf("header %s: encoding/json read %+v", h, v1)
 		}
-		if _, err := DecodeUserClaims(signJSON(t, akp, h, payload)); !errors.Is(err, errCaseVariantMember) {
+		if _, err := DecodeUserClaims(signV1JSON(t, akp, h, payload)); !errors.Is(err, errCaseVariantMember) {
 			t.Fatalf("header %s: got error %v, want %v", h, err, errCaseVariantMember)
 		}
 	}
 	// Invalid UTF-8 is read as U+FFFD, as before.
-	if _, err := DecodeUserClaims(signJSON(t, akp, "{\"typ\":\"jwt\",\"alg\":\"ed25519\",\"bad\xff\":1}", payload)); err != nil {
+	if _, err := DecodeUserClaims(signV1JSON(t, akp, "{\"typ\":\"jwt\",\"alg\":\"ed25519\",\"bad\xff\":1}", payload)); err != nil {
 		t.Fatal(err)
 	}
 	for _, h := range []string{
@@ -204,7 +204,7 @@ func TestStrictJSONHeader(t *testing.T) {
 		`{"typ":"jwt","alg":"ed25519","alg":"ed25519"}`,
 		`{"typ":"jwt","typ":"jwt","alg":"ed25519"}`,
 	} {
-		if _, err := DecodeUserClaims(signJSON(t, akp, h, payload)); err == nil {
+		if _, err := DecodeUserClaims(signV1JSON(t, akp, h, payload)); err == nil {
 			t.Fatalf("expected header %s to be refused", h)
 		}
 	}
@@ -217,7 +217,7 @@ func TestStrictJSONExportType(t *testing.T) {
 	ac.Exports.Add(&Export{Subject: "svc.a", Type: Service}, &Export{Subject: "stream.a", Type: Stream})
 	header, payload := tokenJSON(t, encode(ac, okp, t))
 
-	c, err := DecodeAccountClaims(signJSON(t, okp, header, payload))
+	c, err := DecodeAccountClaims(signV1JSON(t, okp, header, payload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestStrictJSONExportType(t *testing.T) {
 		t.Fatal(err)
 	}
 	AssertEquals(Stream, types(&v1)["svc.a"], t)
-	if _, err := DecodeAccountClaims(signJSON(t, okp, header, p)); !errors.Is(err, errCaseVariantMember) {
+	if _, err := DecodeAccountClaims(signV1JSON(t, okp, header, p)); !errors.Is(err, errCaseVariantMember) {
 		t.Fatalf("got error %v, want %v", err, errCaseVariantMember)
 	}
 }

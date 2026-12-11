@@ -70,7 +70,7 @@ func unmarshalStrict(data []byte, v any) error {
 		return err
 	}
 	if err := jsonv2.Unmarshal(data, folded.Interface(), foldOpts); err != nil ||
-		!reflect.DeepEqual(target.Interface(), folded.Elem().Interface()) {
+		!reflect.DeepEqual(ptr.Interface(), folded.Interface()) {
 		return errCaseVariantMember
 	}
 	return nil

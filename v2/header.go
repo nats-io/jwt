@@ -17,6 +17,7 @@ package jwt
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -145,8 +146,10 @@ func parseHeaders(s string) (*Header, error) {
 		return nil, err
 	}
 	// Reject unsupported RFC 7515 §4.1.11 critical header extensions and RFC 7797 b64=false.
+	// Map keys are never matched ignoring case, so strictOpts here only refuse
+	// repeated names.
 	var raw map[string]json.RawMessage
-	if err := unmarshalStrict(h, &raw); err != nil {
+	if err := jsonv2.Unmarshal(h, &raw, strictOpts); err != nil {
 		return nil, err
 	}
 	if _, hasCrit := raw["crit"]; hasCrit {
@@ -154,7 +157,7 @@ func parseHeaders(s string) (*Header, error) {
 	}
 	if b64Raw, hasB64 := raw["b64"]; hasB64 {
 		var b64Val bool
-		if err := unmarshalStrict(b64Raw, &b64Val); err != nil || !b64Val {
+		if err := json.Unmarshal(b64Raw, &b64Val); err != nil || !b64Val {
 			return nil, errors.New("jwt: unencoded payload option \"b64\" is not supported")
 		}
 	}
@@ -163,12 +166,12 @@ func parseHeaders(s string) (*Header, error) {
 	// member names (e.g. "ALG", "TYP") cannot be interpreted inconsistently.
 	header := Header{}
 	if rawTyp, ok := raw["typ"]; ok {
-		if err := unmarshalStrict(rawTyp, &header.Type); err != nil {
+		if err := json.Unmarshal(rawTyp, &header.Type); err != nil {
 			return nil, err
 		}
 	}
 	if rawAlg, ok := raw["alg"]; ok {
-		if err := unmarshalStrict(rawAlg, &header.Algorithm); err != nil {
+		if err := json.Unmarshal(rawAlg, &header.Algorithm); err != nil {
 			return nil, err
 		}
 	}
