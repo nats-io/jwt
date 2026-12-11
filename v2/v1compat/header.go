@@ -17,6 +17,7 @@ package jwt
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -47,15 +48,17 @@ func parseHeaders(s string) (*Header, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Map keys are never matched ignoring case, so strictOpts here only refuse
+	// repeated names.
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(h, &raw); err != nil {
+	if err := jsonv2.Unmarshal(h, &raw, strictOpts); err != nil {
 		return nil, err
 	}
 	if _, hasCrit := raw["crit"]; hasCrit {
 		return nil, errors.New("critical header parameter \"crit\" is not supported")
 	}
 	header := Header{}
-	if err := json.Unmarshal(h, &header); err != nil {
+	if err := unmarshalStrict(h, &header); err != nil {
 		return nil, err
 	}
 
