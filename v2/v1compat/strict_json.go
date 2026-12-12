@@ -30,6 +30,11 @@ var (
 		jsontext.AllowDuplicateNames(false))
 	foldOpts = jsonv2.JoinOptions(strictOpts, jsonv2.MatchCaseInsensitiveNames(true))
 
+	// fastOpts and exactOpts are those of package github.com/nats-io/jwt/v2,
+	// which says why decoding with them first gives the same results.
+	fastOpts  = json.ReportErrorsWithLegacySemantics(false)
+	exactOpts = jsonv2.JoinOptions(strictOpts, jsonv2.RejectUnknownMembers(true), fastOpts)
+
 	// errCaseVariantMember is returned for a case variant in the header or the
 	// claims of a v1 token: this package decodes both into structs.
 	errCaseVariantMember = errors.New("jwt: member name differs from a known member name only in case")
@@ -64,14 +69,39 @@ func unmarshalStrict(data []byte, v any) error {
 		return jsonv2.Unmarshal(data, v, strictOpts)
 	}
 	target := ptr.Elem()
+	// Claims a caller set can point to values that a failed decode changes,
+	// which setting the claims back would not undo, so only zero claims are
+	// decoded with fastOpts first. Zeroing them after a failed exact decode
+	// also keeps folded, copied below, from sharing a value it allocated.
+	fast := target.IsZero()
+	if fast {
+		if jsonv2.Unmarshal(data, v, exactOpts) == nil {
+			return nil
+		}
+		target.SetZero()
+	}
 	folded := reflect.New(target.Type())
 	folded.Elem().Set(target)
-	if err := jsonv2.Unmarshal(data, v, strictOpts); err != nil {
+	if err := unmarshalFast(fast, data, v, target, strictOpts); err != nil {
 		return err
 	}
-	if err := jsonv2.Unmarshal(data, folded.Interface(), foldOpts); err != nil ||
+	if err := unmarshalFast(fast, data, folded.Interface(), folded.Elem(), foldOpts); err != nil ||
 		!reflect.DeepEqual(ptr.Interface(), folded.Interface()) {
 		return errCaseVariantMember
 	}
 	return nil
+}
+
+// unmarshalFast decodes data into v with opts. If fast, it first decodes with
+// opts and fastOpts, and if that fails, it zeroes target, the claims v decodes
+// into, and decodes with opts alone. The error and the claims left are then
+// those of opts alone.
+func unmarshalFast(fast bool, data []byte, v any, target reflect.Value, opts jsonv2.Options) error {
+	if fast {
+		if jsonv2.Unmarshal(data, v, opts, fastOpts) == nil {
+			return nil
+		}
+		target.SetZero()
+	}
+	return jsonv2.Unmarshal(data, v, opts)
 }

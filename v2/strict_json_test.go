@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nkeys"
+
+	v1jwt "github.com/nats-io/jwt/v2/v1compat"
 )
 
 // strictAlgs are the algorithms the strict JSON tests sign with.
@@ -1342,4 +1344,305 @@ func TestStrictJSONV1GenericTypeVariant(t *testing.T) {
 		}
 	}
 	assertCaseVariantRefused(t, genericDecoders(nkeys.AlgEd25519), token, accPub)
+}
+
+// strictPayload is the payload JSON of a token, with functions that return a
+// new value of each type token decoding decodes it into.
+type strictPayload struct {
+	name    string
+	payload string
+	targets []func() any
+}
+
+// encodedPayloads returns the payload of a token of each claims type with most
+// fields set, as Encode writes it with keys of k.alg. For Ed25519 it adds v1
+// tokens as v1compat encodes them.
+func encodedPayloads(t *testing.T, k strictKeys) []strictPayload {
+	t.Helper()
+	var out []strictPayload
+	add := func(name string, c Claims, kp nkeys.KeyPair, target func() any) {
+		t.Helper()
+		_, p := tokenJSON(t, encode(c, kp, t))
+		out = append(out, strictPayload{name, p, []func() any{target, func() any { return new(GenericClaims) }}})
+	}
+	sk := newUpgradeKey(t, nkeys.PrefixByteAccount, k.alg)
+	srv := newUpgradeKey(t, nkeys.PrefixByteServer, k.alg)
+	hour := time.Now().Add(time.Hour).Unix()
+
+	uc := NewUserClaims(k.userPub)
+	uc.Name = "u"
+	uc.Audience = "aud"
+	uc.Expires = hour
+	uc.NotBefore = 1
+	uc.Tags.Add("t")
+	uc.IssuerAccount = k.accPub
+	uc.Pub.Allow.Add("a.>")
+	uc.Pub.Deny.Add("b.>")
+	uc.Sub.Allow.Add("_INBOX.>")
+	uc.Sub.Deny.Add("c.>")
+	uc.Resp = &ResponsePermission{MaxMsgs: 3, Expires: time.Second}
+	uc.Src.Set("10.0.0.0/8")
+	uc.Times = []TimeRange{{Start: "01:00:00", End: "02:00:00"}}
+	uc.Locale = "UTC"
+	uc.Limits.Subs, uc.Limits.Data, uc.Limits.Payload = 1, 2, 3
+	uc.BearerToken = true
+	uc.ProxyRequired = true
+	uc.AllowedConnectionTypes.Add(ConnectionTypeStandard)
+	add("user", uc, sk.kp, func() any { return new(UserClaims) })
+
+	ac := NewAccountClaims(k.accPub)
+	ac.Name = "a"
+	ac.Expires = hour
+	ac.Tags.Add("t")
+	ac.Description = "d"
+	ac.InfoURL = "https://example.com/a"
+	svc := &Export{Name: "svc", Subject: "svc.>", Type: Service, TokenReq: true,
+		ResponseType: ResponseTypeStream, ResponseThreshold: time.Second,
+		Latency: &ServiceLatency{Sampling: 50, Results: "lat.svc"}, Advertise: true, AllowTrace: true,
+		Info: Info{Description: "e", InfoURL: "https://example.com/e"}}
+	svc.RevokeAt(k.userPub, time.Unix(100, 0))
+	ac.Exports.Add(svc,
+		&Export{Name: "hdr", Subject: "hdr.*", Type: Service, AccountTokenPosition: 2,
+			Latency: &ServiceLatency{Sampling: Headers, Results: "lat.hdr"}},
+		&Export{Name: "stream", Subject: "stream.>", Type: Stream})
+	ac.Imports.Add(
+		&Import{Name: "i", Subject: "x.>", Account: k.skPub, Type: Stream, LocalSubject: "y.>", AllowTrace: true},
+		&Import{Name: "j", Subject: "q", Account: k.skPub, Type: Service, Share: true})
+	ac.SigningKeys.Add(sk.pub)
+	us := NewUserScope()
+	us.Key = k.sk2Pub
+	us.Role = "dev"
+	us.Description = "developers"
+	us.Template.Pub.Allow.Add("dev.>")
+	us.Template.Resp = &ResponsePermission{MaxMsgs: 1}
+	ac.SigningKeys.AddScopedSigner(us)
+	ac.RevokeAt(k.userPub, time.Unix(200, 0))
+	ac.AddMapping("m.a", WeightedMapping{Subject: "m.b", Weight: 60, Cluster: "c1"}, WeightedMapping{Subject: "m.c", Weight: 40})
+	ac.Limits.Subs, ac.Limits.Conn, ac.Limits.Imports = 10, 20, 30
+	ac.Limits.JetStreamTieredLimits = JetStreamTieredLimits{"R1": {MemoryStorage: 1, DiskStorage: 2, Streams: 3, MaxBytesRequired: true}}
+	ac.DefaultPermissions.Pub.Deny.Add("z.>")
+	ac.Authorization.AuthUsers.Add(k.userPub)
+	ac.Authorization.AllowedAccounts.Add(k.skPub)
+	ac.Trace = &MsgTrace{Destination: "trace.dest", Sampling: 10}
+	ac.ClusterTraffic = ClusterTrafficOwner
+	add("account", ac, k.op, func() any { return new(AccountClaims) })
+
+	oc := NewOperatorClaims(k.opPub)
+	oc.Name = "o"
+	oc.Tags.Add("t")
+	oc.SigningKeys.Add(newUpgradeKey(t, nkeys.PrefixByteOperator, k.alg).pub)
+	oc.AccountServerURL = "https://example.com/jwt/v1"
+	oc.OperatorServiceURLs.Add("nats://example.com:4222")
+	oc.SystemAccount = k.accPub
+	oc.AssertServerVersion = "2.10.0"
+	oc.StrictSigningKeyUsage = true
+	add("operator", oc, k.op, func() any { return new(OperatorClaims) })
+
+	act := NewActivationClaims(k.skPub)
+	act.Name = "act"
+	act.Expires = hour
+	act.ImportSubject = "svc.a"
+	act.ImportType = Service
+	act.IssuerAccount = k.accPub
+	act.Tags.Add("t")
+	add("activation", act, sk.kp, func() any { return new(ActivationClaims) })
+
+	req := NewAuthorizationRequestClaims(k.userPub)
+	req.Server = ServerID{Name: "srv", Host: "localhost", ID: srv.id, PublicKey: srv.pub, Version: "2.10.0",
+		Cluster: "c", Tags: TagList{"t"}, XKey: "XKEY"}
+	req.UserNkey = k.userPub
+	req.ClientInformation = ClientInformation{Host: "127.0.0.1", ID: 7, User: "u", Name: "n", Tags: TagList{"t"},
+		NameTag: "nt", Kind: "Client", Type: "nats", MQTT: "m", Nonce: "nonce"}
+	req.ConnectOptions = ConnectOptions{JWT: "jwt", Nkey: k.userPub, SignedNonce: "sig", Token: "tok",
+		Username: "u", Password: "p", Name: "n", Lang: "go", Version: "1.0", Protocol: 1}
+	req.TLS = &ClientTLS{Version: "1.3", Cipher: "c", Certs: StringList{"cert"}, VerifiedChains: []StringList{{"a", "b"}}}
+	req.RequestNonce = "rn"
+	req.Tags.Add("t")
+	add("authorization request", req, srv.kp, func() any { return new(AuthorizationRequestClaims) })
+
+	resp := NewAuthorizationResponseClaims(k.userPub)
+	resp.Audience = srv.id
+	resp.Jwt = "jwt"
+	resp.IssuerAccount = k.accPub
+	resp.Tags.Add("t")
+	add("authorization response", resp, sk.kp, func() any { return new(AuthorizationResponseClaims) })
+
+	gc := NewGenericClaims(k.userPub)
+	gc.Name = "g"
+	gc.Data["type"] = "order"
+	gc.Data["Tags"] = []any{"x"}
+	gc.Data["menu"] = map[string]any{"a": 1.5, "b": []any{true, nil, "c"}}
+	add("generic", gc, k.acc, func() any { return new(GenericClaims) })
+
+	if k.alg != nkeys.AlgEd25519 {
+		return out
+	}
+	addV1 := func(name string, c v1jwt.Claims, kp nkeys.KeyPair, target func() any) {
+		t.Helper()
+		token, err := c.Encode(kp)
+		AssertNoError(err, t)
+		_, p := tokenJSON(t, token)
+		out = append(out, strictPayload{name, p, []func() any{target}})
+	}
+	v1u := v1jwt.NewUserClaims(k.userPub)
+	v1u.Name = "u"
+	v1u.Tags.Add("t")
+	v1u.Pub.Allow.Add("a.>")
+	v1u.Sub.Deny.Add("c.>")
+	v1u.Resp = &v1jwt.ResponsePermission{MaxMsgs: 3, Expires: time.Second}
+	v1u.Src = "10.0.0.0/8"
+	v1u.Times = []v1jwt.TimeRange{{Start: "01:00:00", End: "02:00:00"}}
+	v1u.Limits.Max, v1u.Limits.Payload = 5, 6
+	v1u.BearerToken = true
+	addV1("v1 user", v1u, k.acc, func() any { return new(v1UserClaims) })
+
+	v1a := v1jwt.NewAccountClaims(k.accPub)
+	v1a.Name = "a"
+	v1a.Exports.Add(&v1jwt.Export{Name: "svc", Subject: "svc.>", Type: v1jwt.Service,
+		Latency: &v1jwt.ServiceLatency{Sampling: 50, Results: "lat.svc"}})
+	v1a.Imports.Add(&v1jwt.Import{Name: "i", Subject: "x.>", Account: k.skPub, Type: v1jwt.Stream})
+	v1a.SigningKeys.Add(k.sk2Pub)
+	v1a.Revoke(k.userPub)
+	v1a.Limits.Subs, v1a.Limits.Conn = 10, 20
+	addV1("v1 account", v1a, k.op, func() any { return new(v1AccountClaims) })
+
+	v1o := v1jwt.NewOperatorClaims(k.opPub)
+	v1o.SigningKeys.Add(newUpgradeKey(t, nkeys.PrefixByteOperator, k.alg).pub)
+	v1o.AccountServerURL = "https://example.com/jwt/v1"
+	v1o.OperatorServiceURLs.Add("nats://example.com:4222")
+	v1o.SystemAccount = k.accPub
+	addV1("v1 operator", v1o, k.op, func() any { return new(v1OperatorClaims) })
+
+	v1act := v1jwt.NewActivationClaims(k.skPub)
+	v1act.ImportSubject = "svc.a"
+	v1act.ImportType = v1jwt.Service
+	v1act.Limits.Max, v1act.Limits.Payload = 5, 6
+	addV1("v1 activation", v1act, k.acc, func() any { return new(v1ActivationClaims) })
+	return out
+}
+
+// TestStrictJSONEncodedDecodesExact checks that the payload of a token of each
+// claims type, as Encode writes it, decodes with exactOpts into each type
+// token decoding uses for it, and reads the value strictOpts read. A type that
+// does not would have unmarshalStrict decode every payload three times.
+func TestStrictJSONEncodedDecodesExact(t *testing.T) {
+	forEachAlg(t, func(t *testing.T, k strictKeys) {
+		for _, e := range encodedPayloads(t, k) {
+			for _, newTarget := range e.targets {
+				exact, strict := newTarget(), newTarget()
+				if err := jsonv2.Unmarshal([]byte(e.payload), exact, exactOpts); err != nil {
+					t.Errorf("%s %T: %v", e.name, exact, err)
+					continue
+				}
+				AssertNoError(jsonv2.Unmarshal([]byte(e.payload), strict, strictOpts, signingKeysUnmarshalers), t)
+				if !reflect.DeepEqual(exact, strict) {
+					t.Errorf("%s %T: decoded %+v, want %+v", e.name, exact, exact, strict)
+				}
+			}
+		}
+	})
+}
+
+// strictVariants returns payload and copies of it with an unknown member, case
+// variants, repeated names, invalid UTF-8, values of the wrong type and other
+// changes, and JSON texts that are not claims.
+func strictVariants(t *testing.T, payload string) []string {
+	t.Helper()
+	vs := []string{
+		payload,
+		payload + " x",
+		`null`, `[]`, `"s"`, `{}`, `{"nats":null}`, `{"nats":5}`,
+	}
+	for _, member := range []string{
+		`"x_ext":{"a":[1,"b",null]}`,
+		`"SUB":"x"`,
+		`"NBF":1`,
+		`"jti":"x"`,
+		`"\u006ati":"x"`,
+		"\"x\xff\":\"\xfe\"",
+		"\"x\xff\":1,\"x\xfe\":2",
+		`"x":{"a":1,"a":2}`,
+		`"nbf":"x"`,
+		`"exp":1.5`,
+		`"exp":1e400`,
+		`"aud":null`,
+	} {
+		vs = append(vs, withMember(t, payload, member))
+	}
+	for old, new := range map[string]string{
+		`"jti":"`:             `"jti":5,"x":"`,
+		`"nats":{`:            `"nats":{"PUB":{"allow":["x"]},`,
+		`"nats":{"`:           `"nats":{"x_ext":true,"`,
+		`"nats":`:             `"nats":5,"y":`,
+		`"type":"`:            `"TYPE":"`,
+		`"version":2`:         `"version":"2"`,
+		`"allow":[`:           `"allow":[5,`,
+		`"kind":"`:            `"KIND":"`,
+		`"role":"`:            `"x_ext":1,"role":"`,
+		`"signing_keys":[`:    `"signing_keys":[5,`,
+		`"service_latency":{`: `"service_latency":{"x_ext":1,`,
+		`"sampling":`:         `"sampling":"x","y":`,
+		`"revocations":{"`:    `"revocations":{"a":"b","`,
+	} {
+		if strings.Contains(payload, old) {
+			vs = append(vs, strings.Replace(payload, old, new, 1))
+		}
+	}
+	return vs
+}
+
+// TestStrictJSONFastOptsSameValue pins what fastOpts relies on: a decode that
+// succeeds with encoding/json's legacy error reporting turned off reads the
+// same value as with it on. It decodes the payloads of encodedPayloads and
+// their strictVariants into every type token decoding decodes into, with every
+// option set it uses, and checks that each decode that succeeds with fastOpts
+// added succeeds without them and reads the same value.
+func TestStrictJSONFastOptsSameValue(t *testing.T) {
+	optionSets := []struct {
+		name string
+		opts []jsonv2.Options
+	}{
+		{"strict", []jsonv2.Options{strictOpts, signingKeysUnmarshalers}},
+		{"fold", []jsonv2.Options{foldOpts, signingKeysUnmarshalers}},
+		{"exact", []jsonv2.Options{strictOpts, jsonv2.RejectUnknownMembers(true), signingKeysUnmarshalers}},
+		{"strict key", []jsonv2.Options{strictOpts}},
+		{"encoding/json", []jsonv2.Options{json.DefaultOptionsV1()}},
+	}
+	forEachAlg(t, func(t *testing.T, k strictKeys) {
+		targets := map[reflect.Type]func() any{
+			reflect.TypeFor[*identifier](): func() any { return new(identifier) },
+		}
+		var payloads []string
+		for _, e := range encodedPayloads(t, k) {
+			for _, newTarget := range e.targets {
+				targets[reflect.TypeOf(newTarget())] = newTarget
+			}
+			payloads = append(payloads, strictVariants(t, e.payload)...)
+		}
+		var same, failed int
+		for _, p := range payloads {
+			for _, newTarget := range targets {
+				for _, o := range optionSets {
+					fast := newTarget()
+					if jsonv2.Unmarshal([]byte(p), fast, append(o.opts, fastOpts)...) != nil {
+						failed++
+						continue
+					}
+					slow := newTarget()
+					if err := jsonv2.Unmarshal([]byte(p), slow, o.opts...); err != nil {
+						t.Fatalf("%s %T %s: decodes with fastOpts but not without: %v", o.name, slow, p, err)
+					}
+					if !reflect.DeepEqual(fast, slow) {
+						t.Fatalf("%s %T %s: decoded %+v with fastOpts, %+v without", o.name, slow, p, fast, slow)
+					}
+					same++
+				}
+			}
+		}
+		// Both outcomes are common, so neither is checked vacuously.
+		t.Logf("%d payloads, %d types: %d decodes succeed with fastOpts, %d fail", len(payloads), len(targets), same, failed)
+		if same < 100 || failed < 100 {
+			t.Fatalf("%d decodes succeed with fastOpts and %d fail, want at least 100 of each", same, failed)
+		}
+	})
 }

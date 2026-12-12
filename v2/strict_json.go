@@ -51,8 +51,8 @@ var foldOpts = jsonv2.JoinOptions(strictOpts, jsonv2.MatchCaseInsensitiveNames(t
 // package that decodes into a struct, so it is the only one whose member names
 // the options must reach. Only token decoding installs it: code that calls
 // encoding/json or encoding/json/v2 on this package's types decodes as before.
-// Repeated names inside any value are refused before any unmarshaler runs,
-// because the whole document is checked first.
+// Repeated names inside any value are refused before any unmarshaler receives
+// the value, because the decoder checks each value it reads.
 var signingKeysUnmarshalers = jsonv2.WithUnmarshalers(
 	jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, sk *SigningKeys) error {
 		b, err := dec.ReadValue()
@@ -61,6 +61,22 @@ var signingKeysUnmarshalers = jsonv2.WithUnmarshalers(
 		}
 		return err
 	}))
+
+// fastOpts turns off the encoding/json (v1) error reporting that strictOpts
+// and foldOpts keep. With it on, a decode checks the syntax of the whole
+// document, repeated names included, before decoding it, so it reads the
+// document twice. With it off, a decode checks the document as it reads it,
+// and one that succeeds reads the same value as with it on: apart from error
+// reporting, turning it off only makes some decodes fail, such as one into a
+// field tagged ",string" that is not a number, bool or string.
+var fastOpts = json.ReportErrorsWithLegacySemantics(false)
+
+// exactOpts are strictOpts with signingKeysUnmarshalers and fastOpts that also
+// refuse a member that matches no field. A payload that decodes with them has
+// no case variant: every member of every object decoded into a struct, signing
+// key scopes included, matched a field exactly, so decoding with foldOpts would
+// read the same value.
+var exactOpts = jsonv2.JoinOptions(strictOpts, jsonv2.RejectUnknownMembers(true), signingKeysUnmarshalers, fastOpts)
 
 // unmarshalStrict decodes the JSON of a token claims payload into v, a
 // non-nil pointer, with strictOpts. It then decodes the same JSON again,
@@ -77,25 +93,49 @@ var signingKeysUnmarshalers = jsonv2.WithUnmarshalers(
 // The second decode starts from a shallow copy of the value v held before, so
 // defaults a caller set first compare equal. Callers set only scalar defaults
 // or an empty SigningKeys map, which decoding replaces.
+//
+// A payload that decodes with exactOpts, such as one this package encodes,
+// needs neither decode.
 func unmarshalStrict(data []byte, v any) error {
 	target := reflect.ValueOf(v).Elem()
 	folded := reflect.New(target.Type())
 	folded.Elem().Set(target)
-	if err := jsonv2.Unmarshal(data, v, strictOpts, signingKeysUnmarshalers); err != nil {
+	if jsonv2.Unmarshal(data, v, exactOpts) == nil {
+		return nil
+	}
+	// Setting v back is a guard, as in unmarshalFast. folded was copied before
+	// the exact decode, so it shares nothing that decode allocated.
+	target.Set(folded.Elem())
+	if err := unmarshalFast(data, v, strictOpts, signingKeysUnmarshalers); err != nil {
 		return err
 	}
-	if err := jsonv2.Unmarshal(data, folded.Interface(), foldOpts, signingKeysUnmarshalers); err != nil ||
+	if err := unmarshalFast(data, folded.Interface(), foldOpts, signingKeysUnmarshalers); err != nil ||
 		!reflect.DeepEqual(v, folded.Interface()) {
 		return ErrCaseVariantMember
 	}
 	return nil
 }
 
+// unmarshalFast decodes data into v, a non-nil pointer, with opts and fastOpts.
+// If that fails, it decodes again with opts alone, which give the error. It
+// sets v back first as a guard: with the presets of this package, the decode
+// with opts gives the same result without that.
+func unmarshalFast(data []byte, v any, opts ...jsonv2.Options) error {
+	target := reflect.ValueOf(v).Elem()
+	prior := reflect.New(target.Type()).Elem()
+	prior.Set(target)
+	if jsonv2.Unmarshal(data, v, append(opts, fastOpts)...) == nil {
+		return nil
+	}
+	target.Set(prior)
+	return jsonv2.Unmarshal(data, v, opts...)
+}
+
 // unmarshalAgain decodes data that unmarshalStrict already accepted for a
 // value with the same presets. Decoding is deterministic, so the strict decode
 // alone reads the same value again, and the comparison is skipped.
 func unmarshalAgain(data []byte, v any) error {
-	return jsonv2.Unmarshal(data, v, strictOpts, signingKeysUnmarshalers)
+	return unmarshalFast(data, v, strictOpts, signingKeysUnmarshalers)
 }
 
 // unmarshalStrictKey is unmarshalStrict for a caller that uses only key(v) of
@@ -108,10 +148,10 @@ func unmarshalAgain(data []byte, v any) error {
 // first decode.
 func unmarshalStrictKey[T any, K comparable](data []byte, v *T, key func(*T) K) error {
 	folded := *v
-	if err := jsonv2.Unmarshal(data, v, strictOpts); err != nil {
+	if err := unmarshalFast(data, v, strictOpts); err != nil {
 		return err
 	}
-	if err := jsonv2.Unmarshal(data, &folded, json.DefaultOptionsV1()); err != nil || key(v) != key(&folded) {
+	if err := unmarshalFast(data, &folded, json.DefaultOptionsV1()); err != nil || key(v) != key(&folded) {
 		return ErrCaseVariantMember
 	}
 	return nil
