@@ -312,7 +312,7 @@ func TestExportTrackLatency(t *testing.T) {
 }
 
 func TestExportTrackHeader(t *testing.T) {
-	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	apk, err := akp.PublicKey()
 	AssertNoError(err, t)

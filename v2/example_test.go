@@ -12,7 +12,7 @@ import (
 
 func TestExample(t *testing.T) {
 	// create an operator key pair (private key)
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestExample(t *testing.T) {
 	oc := jwt.NewOperatorClaims(opk)
 	oc.Name = "O"
 	// add an operator signing key to sign accounts
-	oskp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	oskp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestExample(t *testing.T) {
 	}
 
 	// create an account keypair
-	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestExample(t *testing.T) {
 	ac := jwt.NewAccountClaims(apk)
 	ac.Name = "A"
 	// create a signing key that we can use for issuing users
-	askp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	askp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestExample(t *testing.T) {
 	// because they will be signed by the account. The server will
 	// look up the account get a list of keys the account has and
 	// verify that the user was issued by one of those keys
-	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
+	ukp, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,13 +200,13 @@ func main() {
 
 func TestIdentityChangeExamples(t *testing.T) {
 	// Setup: classical Ed25519 operator & account
-	oldOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	oldOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
 	oldOpPub, _ := oldOpKP.PublicKey()
 
-	oldAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	oldAccKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestIdentityChangeExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+	newOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestIdentityChangeExamples(t *testing.T) {
 	}
 
 	// Account principal upgrade (classical -> PQ, preserving immutable sub) via SetPrincipal
-	newAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	newAccKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestIdentityChangeExamples(t *testing.T) {
 	}
 	rotatedAC := decRotated.(*AccountClaims)
 
-	userKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	userKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}

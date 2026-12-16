@@ -28,7 +28,7 @@ import (
 )
 
 func TestNewToken(t *testing.T) {
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -60,7 +60,7 @@ func TestNewToken(t *testing.T) {
 }
 
 func TestBadType(t *testing.T) {
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -86,7 +86,7 @@ func TestBadType(t *testing.T) {
 }
 
 func TestBadAlgo(t *testing.T) {
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -117,7 +117,7 @@ func TestBadAlgo(t *testing.T) {
 }
 
 func TestBadJWT(t *testing.T) {
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -229,7 +229,7 @@ func TestExpiredToken(t *testing.T) {
 }
 
 func TestNotYetValid(t *testing.T) {
-	akp1, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	akp1, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal("unable to create account key", err)
 	}
@@ -488,7 +488,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 		{nkeys.AlgMLDSA65, AlgorithmMLDSA65},
 		{nkeys.AlgMLDSA87, AlgorithmMLDSA87},
 	} {
-		kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, tc.alg)
+		kp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, tc.alg)
 		AssertNoError(err, t)
 		id, err := kp.ID()
 		AssertNoError(err, t)
@@ -522,7 +522,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 	}
 
 	// Curve keys cannot sign JWTs.
-	xkp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+	xkp, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	AssertNoError(err, t)
 	gc := NewGenericClaims("sub")
 	if _, err := gc.Encode(xkp); err == nil {
@@ -544,7 +544,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 	}
 
 	// Reject ML-DSA header paired with v1 payload shape.
-	pqKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	pqKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqID, _ := pqKP.ID()
 	v1Payload := encodeToString([]byte(fmt.Sprintf(`{"iss":%q,"sub":%q,"type":"operator"}`, pqID, pqID)))
@@ -658,9 +658,9 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 		t.Fatal("expected EncodeWithSigner to reject signature from wrong key")
 	}
 	for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87} {
-		signerKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+		signerKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 		AssertNoError(err, t)
-		wrongKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+		wrongKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 		AssertNoError(err, t)
 		signerPub, _ := signerKP.PublicKey()
 		signerID, _ := signerKP.ID()
@@ -685,7 +685,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 	}
 
 	// AuthorizationRequest / AuthorizationResponse require nats.version == 2.
-	srvKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	srvKP, err := nkeys.CreatePair(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	srvID, _ := srvKP.ID()
 	srvPub, _ := srvKP.PublicKey()
@@ -722,7 +722,7 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 
 func TestParseUnverifiedAndParentResolvedVerify(t *testing.T) {
 	// PQ Generic token signed by ML-DSA-44 account key.
-	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	aid, err := akp.ID()
 	AssertNoError(err, t)
@@ -761,7 +761,7 @@ func TestParseUnverifiedAndParentResolvedVerify(t *testing.T) {
 	if _, err := ut.VerifyWithKey(""); !errors.Is(err, ErrIssuerKeyRequired) {
 		t.Fatalf("expected ErrIssuerKeyRequired for empty key, got: %v", err)
 	}
-	otherKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	otherKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	otherPub, _ := otherKP.PublicKey()
 	if _, err := ut.VerifyWithKey(otherPub); !errors.Is(err, ErrAlgorithmMismatch) {
@@ -850,7 +850,7 @@ func TestParseUnverifiedAndParentResolvedVerify(t *testing.T) {
 	opKP := createOperatorNKey(t)
 	opPub := publicKey(opKP, t)
 	oc := NewOperatorClaims(opPub)
-	opPQSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+	opPQSK, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
 	AssertNoError(err, t)
 	opPQSKPub, _ := opPQSK.PublicKey()
 	opPQSKID, _ := opPQSK.ID()
@@ -933,7 +933,7 @@ func TestDecodeLegacyEd25519HeaderOnV2Token(t *testing.T) {
 	}
 
 	// The legacy name still means Ed25519: an ML-DSA issuer cannot use it.
-	pqKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	pqKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqID, err := pqKP.ID()
 	AssertNoError(err, t)

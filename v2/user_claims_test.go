@@ -484,12 +484,12 @@ func TestUserClaimsSignerFn(t *testing.T) {
 
 func TestPQTrustChainAndKeyBinding(t *testing.T) {
 	// PQ Operator (ML-DSA-87) -> PQ Account (ML-DSA-65) -> PQ User (ML-DSA-44)
-	opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA87)
+	opKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA87)
 	AssertNoError(err, t)
 	opPub, _ := opKP.PublicKey()
 	opID, _ := opKP.ID()
 
-	opSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+	opSK, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
 	AssertNoError(err, t)
 	opSKPub, _ := opSK.PublicKey()
 	opSKID, _ := opSK.ID()
@@ -527,12 +527,12 @@ func TestPQTrustChainAndKeyBinding(t *testing.T) {
 	AssertNoError(err, t)
 
 	// PQ Account constructed from full public key normalizes Subject=ID, PublicKey=full.
-	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
+	accKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65)
 	AssertNoError(err, t)
 	accPub, _ := accKP.PublicKey()
 	accID, _ := accKP.ID()
 
-	accSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accSK, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	accSKPub, _ := accSK.PublicKey()
 	accSKID, _ := accSK.ID()
@@ -565,7 +565,7 @@ func TestPQTrustChainAndKeyBinding(t *testing.T) {
 	AssertEquals(accPub, acDec.SubjectPublicKey(), t)
 
 	// PQ User signed by PQ Account signing key (IssuerAccount normalized from full key to ID).
-	uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	uKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	uPub, _ := uKP.PublicKey()
 	uID, _ := uKP.ID()
@@ -625,7 +625,7 @@ func TestPQTrustChainAndKeyBinding(t *testing.T) {
 		t.Fatal("expected classical account signing PQ user to fail encode")
 	}
 	// Mismatched PublicKey on PQ user fails encode and parse.
-	otherUKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	otherUKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	otherUPub, _ := otherUKP.PublicKey()
 	badUser := NewUserClaims(uID)
@@ -644,7 +644,7 @@ func TestPQTrustChainAndKeyBinding(t *testing.T) {
 		t.Fatal("expected ParseUnverified to reject unbound public_key")
 	}
 	// ExternalAuthorization accepts PQ user/account IDs and X-Wing XKey, rejects curve ID.
-	xwingKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+	xwingKP, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	AssertNoError(err, t)
 	xwingPub, _ := xwingKP.PublicKey()
 	xwingID, _ := xwingKP.ID()
@@ -721,16 +721,16 @@ func TestUserPermissionLimitsClone(t *testing.T) {
 
 	// the same template for scopes on different signers, classical or
 	// post-quantum
-	opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	opKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	opPub, _ := opKP.PublicKey()
-	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	accPub, _ := accKP.PublicKey()
 	ac := NewAccountClaims(accPub)
 	var keys []string
 	for _, alg := range []nkeys.Alg{nkeys.AlgEd25519, nkeys.AlgMLDSA44, nkeys.AlgEd25519} {
-		kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+		kp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 		AssertNoError(err, t)
 		pub, _ := kp.PublicKey()
 		s := NewUserScope()

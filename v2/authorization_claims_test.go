@@ -24,9 +24,9 @@ import (
 )
 
 func TestNewAuthorizationRequestClaims(t *testing.T) {
-	skp, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgEd25519)
+	skp, _ := nkeys.CreatePair(nkeys.PrefixByteServer, nkeys.AlgEd25519)
 
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatalf("Error creating user: %v", err)
 	}
@@ -159,9 +159,9 @@ func TestAuthorizationResponse_Decode(t *testing.T) {
 }
 
 func TestNewAuthorizationRequestSignerFn(t *testing.T) {
-	skp, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgEd25519)
+	skp, _ := nkeys.CreatePair(nkeys.PrefixByteServer, nkeys.AlgEd25519)
 
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatalf("Error creating user: %v", err)
 	}
@@ -197,21 +197,21 @@ func TestNewAuthorizationRequestSignerFn(t *testing.T) {
 
 func TestPQAuthorizationRequestAndResponse(t *testing.T) {
 	// PQ Server signing an AuthorizationRequest with X-Wing XKey and both Ed25519 and PQ UserNkey.
-	srvKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	srvKP, err := nkeys.CreatePair(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	srvID, _ := srvKP.ID()
 	srvPub, _ := srvKP.PublicKey()
 
-	xkp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+	xkp, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	AssertNoError(err, t)
 	xpub, _ := xkp.PublicKey()
 
-	uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	uKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	uPub, _ := uKP.PublicKey()
 	uID, _ := uKP.ID()
 
-	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	accPub, _ := accKP.PublicKey()
 	accID, _ := accKP.ID()
@@ -247,7 +247,7 @@ func TestPQAuthorizationRequestAndResponse(t *testing.T) {
 	AssertTrue(vr.IsEmpty(), t)
 
 	// Mismatched Server.ID on PQ Encode must fail.
-	otherSrv, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	otherSrv, _ := nkeys.CreatePair(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
 	otherSrvID, _ := otherSrv.ID()
 	badReq := NewAuthorizationRequestClaims(accID)
 	badReq.Server.ID = otherSrvID

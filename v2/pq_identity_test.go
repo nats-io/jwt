@@ -25,34 +25,34 @@ import (
 )
 
 func TestAccountIdentityVsPrincipalAndStrictSigning(t *testing.T) {
-	opPQ, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	opPQ, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	opPQPub, _ := opPQ.PublicKey()
 
-	accOld, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	accOld, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	accOldPub, _ := accOld.PublicKey()
 
-	accP1, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accP1, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	accP1ID, _ := accP1.ID()
 	accP1Pub, _ := accP1.PublicKey()
 
-	accP2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA87)
+	accP2, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA87)
 	AssertNoError(err, t)
 	accP2ID, _ := accP2.ID()
 	accP2Pub, _ := accP2.PublicKey()
 
-	accSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accSK, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	accSKID, _ := accSK.ID()
 	accSKPub, _ := accSK.PublicKey()
 
-	uPQ, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	uPQ, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	uPQPub, _ := uPQ.PublicKey()
 
-	uEd, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
+	uEd, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	uEdPub, _ := uEd.PublicKey()
 
@@ -169,7 +169,7 @@ func TestAccountIdentityVsPrincipalAndStrictSigning(t *testing.T) {
 	AssertEquals(accP2Pub, pub, t)
 
 	// 4. X-Wing XKey rejected when all AuthUsers are classical Ed25519; allowed with PQ AuthUser.
-	xwingKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+	xwingKP, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	AssertNoError(err, t)
 	xwingPub, _ := xwingKP.PublicKey()
 	acCallout := NewAccountClaims(accOldPub)
@@ -189,13 +189,13 @@ func TestAccountIdentityVsPrincipalAndStrictSigning(t *testing.T) {
 
 func TestIdentityAndPrincipalSetters(t *testing.T) {
 	// AccountClaims.SetPrincipal
-	accEd, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	accEd, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	accEdPub, _ := accEd.PublicKey()
-	accEd2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	accEd2, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	accEd2Pub, _ := accEd2.PublicKey()
-	accPQ, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accPQ, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	accPQPub, _ := accPQ.PublicKey()
 	accPQID, _ := accPQ.ID()
@@ -215,10 +215,10 @@ func TestIdentityAndPrincipalSetters(t *testing.T) {
 	AssertEquals(accPQID, ac.PrincipalID(), t)
 
 	// OperatorClaims.ChangeIdentity
-	opEd, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	opEd, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	opEdPub, _ := opEd.PublicKey()
-	opPQ, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+	opPQ, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
 	AssertNoError(err, t)
 	opPQPub, _ := opPQ.PublicKey()
 	opPQID, _ := opPQ.ID()
@@ -258,10 +258,10 @@ func TestIdentityAndPrincipalSetters(t *testing.T) {
 	AssertNoError(err, t)
 
 	// UserClaims.ChangeIdentity
-	uEd, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
+	uEd, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	uEdPub, _ := uEd.PublicKey()
-	uPQ, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	uPQ, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	uPQPub, _ := uPQ.PublicKey()
 	uPQID, _ := uPQ.ID()
@@ -304,18 +304,18 @@ func TestIdentityAndPrincipalSetters(t *testing.T) {
 func TestReviewerAuditRegressions(t *testing.T) {
 	now := time.Now().UTC()
 
-	opEd, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	opEd, _ := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	opEdPub := publicKey(opEd, t)
-	opPQ, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	opPQ, _ := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	opPQPub := publicKey(opPQ, t)
 
-	accOld, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	accOld, _ := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	accOldPub := publicKey(accOld, t)
-	accOther, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
+	accOther, _ := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgEd25519)
 	accOtherPub := publicKey(accOther, t)
-	accP1, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accP1, _ := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	accP1Pub := publicKey(accP1, t)
-	accSK, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accSK, _ := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	accSKPub := publicKey(accSK, t)
 
 	// 1. Global Encode resets stale/future IssuedAt back to time.Now().
@@ -437,7 +437,7 @@ func TestReviewerAuditRegressions(t *testing.T) {
 
 func createTestUser(t *testing.T) nkeys.KeyPair {
 	t.Helper()
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgEd25519)
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	return kp
 }
@@ -446,7 +446,7 @@ func createTestUser(t *testing.T) nkeys.KeyPair {
 // the principal through SetPrincipal: an account key is kept, any other key
 // is not copied into public_key.
 func TestNewAccountClaimsSetsPrincipal(t *testing.T) {
-	akp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	akp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	apub, _ := akp.PublicKey()
 	aid, _ := akp.ID()
@@ -454,21 +454,21 @@ func TestNewAccountClaimsSetsPrincipal(t *testing.T) {
 	AssertEquals(aid, ac.Subject, t)
 	AssertEquals(apub, ac.PublicKey, t)
 
-	ukp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	ukp, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	upub, _ := ukp.PublicKey()
 	uid, _ := ukp.ID()
 	bad := NewAccountClaims(upub)
 	AssertEquals(uid, bad.Subject, t)
 	AssertEquals("", bad.PublicKey, t)
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	if _, err := bad.Encode(okp); err == nil {
 		t.Fatal("expected an account built from a user key to fail encode")
 	}
 	requireIdentity(t, "PQ constructor", roundTripAccount(t, "PQ constructor", ac, okp), aid, apub)
 
-	ckp, _ := nkeys.CreateAccount()
+	ckp, _ := nkeys.CreateAccount(nkeys.AlgEd25519)
 	cpub, _ := ckp.PublicKey()
 	cac := NewAccountClaims(cpub)
 	AssertEquals(cpub, cac.Subject, t)
@@ -476,7 +476,7 @@ func TestNewAccountClaimsSetsPrincipal(t *testing.T) {
 	requireIdentity(t, "classical constructor", roundTripAccount(t, "classical constructor", cac, okp), cpub, "")
 
 	// a classical key of another type is not an account
-	cukp, _ := nkeys.CreateUser()
+	cukp, _ := nkeys.CreateUser(nkeys.AlgEd25519)
 	cupub, _ := cukp.PublicKey()
 	cbad := NewAccountClaims(cupub)
 	AssertEquals("", cbad.PublicKey, t)
@@ -547,13 +547,13 @@ func roundTripAccount(t *testing.T, what string, ac *AccountClaims, op nkeys.Key
 // unchanged, and a PQ account cannot take a classical key. Every step is
 // encoded and decoded, and the decoded identity is checked.
 func TestSetPrincipalClassicalKeys(t *testing.T) {
-	okp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	okp, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
-	ckp, _ := nkeys.CreateAccount()
+	ckp, _ := nkeys.CreateAccount(nkeys.AlgEd25519)
 	cpub, _ := ckp.PublicKey()
-	otherKP, _ := nkeys.CreateAccount()
+	otherKP, _ := nkeys.CreateAccount(nkeys.AlgEd25519)
 	otherPub, _ := otherKP.PublicKey()
-	pqKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	pqKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqPub, _ := pqKP.PublicKey()
 	pqID, _ := pqKP.ID()
