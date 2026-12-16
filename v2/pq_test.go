@@ -528,10 +528,12 @@ func buildJWTVectors(t *testing.T) jwtVectorFile {
 		Comment:       "RFC 7797 unencoded payload option b64=false must be rejected",
 	})
 
-	// Embedded CR/LF in base64url signature segment.
+	// Embedded CR/LF in base64url signature segment; whitespace around the
+	// token is trimmed, so the newline goes inside the segment.
+	sigHalf := len(ocParts[2]) / 2
 	invalid = append(invalid, jwtInvalidVector{
 		Name:          "crlf-in-signature",
-		Token:         ocParts[0] + "." + ocParts[1] + "." + ocParts[2] + "\n",
+		Token:         ocParts[0] + "." + ocParts[1] + "." + ocParts[2][:sigHalf] + "\r\n" + ocParts[2][sigHalf:],
 		IssuerKey:     op44Pub,
 		ExpectedError: "base64",
 		Comment:       "Strict RFC 4648 base64url rejects embedded CR/LF",

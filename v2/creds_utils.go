@@ -30,6 +30,7 @@ import (
 // Self-verifying tokens (including all classical Ed25519 JWTs) are verified;
 // non-self-verifying PQ child tokens are parsed once and checked structurally.
 func DecorateJWT(jwtString string) ([]byte, error) {
+	jwtString = strings.TrimSpace(jwtString)
 	gc, err := verifiedOrParsedClaims(jwtString)
 	if err != nil {
 		return nil, err
@@ -121,9 +122,18 @@ NKEYs are sensitive and should be treated as secrets.
 	return w.Bytes(), nil
 }
 
-var userConfigRE = regexp.MustCompile(`\s*(?:(?:[-]{3,}.*[-]{3,}\r?\n)([\w\-.=]+)(?:\r?\n[-]{3,}.*[-]{3,}(\r?\n|\z)))`)
-var jwtBlockRE = regexp.MustCompile(`(?i)[-]{3,}\s*BEGIN\b[^\r\n]*\bJWT\s*[-]{3,}\r?\n([\w\-.=]+)\r?\n[-]{3,}\s*END\b[^\r\n]*\bJWT\s*[-]{3,}(?:\r?\n|\z)`)
-var seedBlockRE = regexp.MustCompile(`(?i)[-]{3,}\s*BEGIN\b[^\r\n]*\bNKEY\s+SEED\s*[-]{3,}\r?\n([\w\-.=]+)\r?\n[-]{3,}\s*END\b[^\r\n]*\bNKEY\s+SEED\s*[-]{3,}(?:\r?\n|\z)`)
+// the block expressions accept any whitespace around the encoded value and
+// the BEGIN/END lines (indentation, trailing spaces, CRLF, blank lines), as
+// templates and editors add it; the value itself has no whitespace.
+var userConfigRE = regexp.MustCompile(`[-]{3,}.*[-]{3,}\s+([\w\-.=]+)\s+[-]{3,}.*[-]{3,}`)
+var jwtBlockRE = blockRE(`JWT`)
+var seedBlockRE = blockRE(`NKEY\s+SEED`)
+
+// blockRE matches a BEGIN/END block whose labels end in label, capturing its value.
+func blockRE(label string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)[-]{3,}\s*BEGIN\b[^\r\n]*\b` + label + `\s*[-]{3,}\s+([\w\-.=]+)\s+[-]{3,}\s*END\b[^\r\n]*\b` + label + `\s*[-]{3,}`)
+}
+
 var anyPEMBlockRE = regexp.MustCompile(`(?i)[-]{3,}\s*BEGIN\b`)
 
 // An user config file looks like this:
@@ -222,19 +232,17 @@ func formatUserConfigFromClaims(gc Claims, jwtString string, seed []byte) ([]byt
 // private NKey seeds can never be returned as a JWT.
 func ParseDecoratedJWT(contents []byte) (string, error) {
 	if match := jwtBlockRE.FindSubmatch(contents); len(match) > 1 {
-		raw := match[1]
-		tmp := make([]byte, len(raw))
-		copy(tmp, raw)
-		return string(tmp), nil
+		return string(match[1]), nil
 	}
 	if anyPEMBlockRE.Match(contents) {
 		return "", errors.New("no JWT block found in decorated input")
 	}
-	trimmed := bytes.TrimSpace(contents)
-	if len(trimmed) > 0 && nkeys.Prefix(string(trimmed)) == nkeys.PrefixByteSeed {
+	// whitespace around an undecorated jwt isn't part of it
+	trimmed := string(bytes.TrimSpace(contents))
+	if len(trimmed) > 0 && nkeys.Prefix(trimmed) == nkeys.PrefixByteSeed {
 		return "", errors.New("input contains an NKey seed rather than a JWT")
 	}
-	return string(contents), nil
+	return trimmed, nil
 }
 
 // ParseDecoratedNKey takes a creds file, finds the NKey portion and creates a

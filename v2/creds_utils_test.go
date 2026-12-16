@@ -451,3 +451,51 @@ func Test_PQCredsUtilsAndIssueUserJWT(t *testing.T) {
 		t.Fatal("expected ParseDecoratedUserNKey to reject PQ account seed")
 	}
 }
+
+// whitespace that templates and editors add around a jwt, a seed or the
+// BEGIN/END lines isn't part of them; crlf is covered by
+// Test_ParseCredsWithCrLfs and Test_ParseDecoratedOPJWT
+func Test_ParseDecoratedWithWhitespace(t *testing.T) {
+	variants := map[string]func(string) string{
+		"trail-sp":  func(s string) string { return strings.ReplaceAll(s, "\n", " \t\n") },
+		"indent":    func(s string) string { return "    " + strings.ReplaceAll(s, "\n", "\n    ") },
+		"blank":     func(s string) string { return strings.ReplaceAll(s, "\n", "\n\n") },
+		"yaml-crlf": func(s string) string { return "  " + strings.ReplaceAll(s, "\n", " \r\n  ") },
+	}
+	for _, alg := range []nkeys.Alg{nkeys.AlgEd25519, nkeys.AlgMLDSA44} {
+		account := newUpgradeKey(t, nkeys.PrefixByteAccount, alg)
+		user := newUpgradeKey(t, nkeys.PrefixByteUser, alg)
+		token := encode(NewUserClaims(user.pub), account.kp, t)
+		creds, err := FormatUserConfig(token, seedKey(user.kp, t))
+		AssertNoError(err, t)
+
+		for name, fn := range variants {
+			t.Run(fmt.Sprintf("%s/creds/%s", alg, name), func(t *testing.T) {
+				c := []byte(fn(string(creds)))
+				tok, err := ParseDecoratedJWT(c)
+				AssertNoError(err, t)
+				AssertEquals(token, tok, t)
+				kp, err := ParseDecoratedUserNKey(c)
+				AssertNoError(err, t)
+				pub, err := kp.PublicKey()
+				AssertNoError(err, t)
+				AssertEquals(user.pub, pub, t)
+			})
+			t.Run(fmt.Sprintf("%s/bare/%s", alg, name), func(t *testing.T) {
+				// an undecorated jwt in a file, as `nsc describe --raw` writes it
+				tok, err := ParseDecoratedJWT([]byte(fn(token + "\n")))
+				AssertNoError(err, t)
+				AssertEquals(token, tok, t)
+			})
+		}
+	}
+}
+
+func Test_DecorateJWTTrimsWhitespace(t *testing.T) {
+	token, _ := makeJWT(t)
+	want, err := DecorateJWT(token)
+	AssertNoError(err, t)
+	got, err := DecorateJWT(" " + token + "\r\n")
+	AssertNoError(err, t)
+	AssertEquals(string(want), string(got), t)
+}

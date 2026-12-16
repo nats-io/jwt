@@ -147,6 +147,9 @@ func isValidIDForPrefixes(id string, prefixes []nkeys.PrefixByte) bool {
 }
 
 func parseEnvelope(token string, asGeneric bool) (*parsedEnvelope, error) {
+	// whitespace around the token, as files and templates add, isn't part of
+	// it; whitespace inside a segment is still refused for post-quantum tokens
+	token = strings.TrimSpace(token)
 	if len(token) > MaxTokenSize {
 		return nil, fmt.Errorf("token size %d exceeds maximum of %d bytes: %w", len(token), MaxTokenSize, ErrTokenTooLarge)
 	}

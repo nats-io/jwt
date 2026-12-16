@@ -573,19 +573,35 @@ func TestAlgorithmGateAndHeaderHardening(t *testing.T) {
 	goodTok, err := gc2.Encode(pqKP)
 	AssertNoError(err, t)
 	parts := strings.Split(goodTok, ".")
+	half := len(parts[2]) / 2
 	for _, badTok := range []string{
 		parts[0] + "\n." + parts[1] + "." + parts[2],
 		parts[0] + "\r." + parts[1] + "." + parts[2],
 		parts[0] + "." + parts[1] + "\n." + parts[2],
 		parts[0] + "." + parts[1] + "\r." + parts[2],
-		parts[0] + "." + parts[1] + "." + parts[2] + "\n",
-		parts[0] + "." + parts[1] + "." + parts[2] + "\r",
+		parts[0] + "." + parts[1] + "." + parts[2][:half] + "\n" + parts[2][half:],
+		parts[0] + "." + parts[1] + "." + parts[2][:half] + "\r" + parts[2][half:],
 	} {
 		if _, err := ParseUnverified(badTok); err == nil {
 			t.Fatalf("expected ParseUnverified to reject CR/LF in base64url token")
 		}
 		if _, err := DecodeWithKey(badTok, pqPub); err == nil {
 			t.Fatalf("expected DecodeWithKey to reject CR/LF in base64url token")
+		}
+	}
+	// whitespace around the token isn't part of it
+	for _, okTok := range []string{
+		goodTok + "\n",
+		goodTok + "\r\n",
+		goodTok + "\r",
+		"  " + goodTok + " \t\n",
+		"\n" + goodTok,
+	} {
+		if _, err := ParseUnverified(okTok); err != nil {
+			t.Fatalf("expected ParseUnverified to accept whitespace around the token: %v", err)
+		}
+		if _, err := DecodeWithKey(okTok, pqPub); err != nil {
+			t.Fatalf("expected DecodeWithKey to accept whitespace around the token: %v", err)
 		}
 	}
 	// Non-zero trailing padding bits on signature segment.
