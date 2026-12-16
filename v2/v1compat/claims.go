@@ -229,7 +229,7 @@ func parseClaims(s string, target Claims) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(h, &target)
+	return unmarshalStrict(h, &target)
 }
 
 // Verify verifies that the encoded payload was signed by the

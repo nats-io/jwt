@@ -16,7 +16,6 @@
 package jwt
 
 import (
-	"encoding/json"
 	"fmt"
 )
 
@@ -39,19 +38,19 @@ type v1UserClaims struct {
 	v1User `json:"nats,omitempty"`
 }
 
-func loadUser(data []byte, version int) (*UserClaims, error) {
+func loadUser(data []byte, version int, unmarshal func([]byte, any) error) (*UserClaims, error) {
 	switch version {
 	case 1:
 		var v1a v1UserClaims
 		v1a.Limits = Limits{NatsLimits: NatsLimits{NoLimit, NoLimit, NoLimit}}
 		v1a.Max = NoLimit
-		if err := json.Unmarshal(data, &v1a); err != nil {
+		if err := unmarshal(data, &v1a); err != nil {
 			return nil, err
 		}
 		return v1a.Migrate()
 	case 2:
 		var v2a UserClaims
-		if err := json.Unmarshal(data, &v2a); err != nil {
+		if err := unmarshal(data, &v2a); err != nil {
 			return nil, err
 		}
 		return &v2a, nil
