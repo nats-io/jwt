@@ -354,15 +354,15 @@ func Test_ParseCredsWithCrLfs(t *testing.T) {
 }
 
 func Test_PQCredsUtilsAndIssueUserJWT(t *testing.T) {
-	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	accID, _ := accKP.ID()
-	accSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accSK, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	accSKPub, _ := accSK.PublicKey()
 
 	for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87} {
-		uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+		uKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, alg)
 		AssertNoError(err, t)
 		uPub, _ := uKP.PublicKey()
 		uID, _ := uKP.ID()
@@ -403,7 +403,7 @@ func Test_PQCredsUtilsAndIssueUserJWT(t *testing.T) {
 		AssertEquals(uID, parsedID, t)
 
 		// Mismatched PQ user seed must fail FormatUserConfig.
-		otherUKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+		otherUKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, alg)
 		AssertNoError(err, t)
 		otherSeed, _ := otherUKP.Seed()
 		if _, err := FormatUserConfig(tok, otherSeed); err == nil {

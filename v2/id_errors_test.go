@@ -24,7 +24,7 @@ import (
 
 func pqPublicKey(t *testing.T, prefix nkeys.PrefixByte) string {
 	t.Helper()
-	kp, err := nkeys.CreatePairWithAlg(prefix, nkeys.AlgMLDSA44)
+	kp, err := nkeys.CreatePair(prefix, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pub, err := kp.PublicKey()
 	AssertNoError(err, t)

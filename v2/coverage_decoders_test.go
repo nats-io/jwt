@@ -213,7 +213,7 @@ func TestClaimsCoreCoverage(t *testing.T) {
 	accKP := createAccountNKey(t)
 	usrKP := createUserNKey(t)
 	usrPub := publicKey(usrKP, t)
-	curveKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+	curveKP, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	AssertNoError(err, t)
 
 	// ClaimsData.encode nil keypair
@@ -333,7 +333,7 @@ func TestDecoderAndUnverifiedTokenCoverage(t *testing.T) {
 	AssertTrue(errors.Is(err, ErrAlgorithmNotAllowed), t)
 
 	// isValidIDForPrefixes Cluster prefix
-	clusterKP, err := nkeys.CreateCluster()
+	clusterKP, err := nkeys.CreateCluster(nkeys.AlgEd25519)
 	AssertNoError(err, t)
 	clusterID, err := clusterKP.ID()
 	AssertNoError(err, t)
@@ -342,9 +342,9 @@ func TestDecoderAndUnverifiedTokenCoverage(t *testing.T) {
 
 	// normalizeIDIfPublicKey empty and normalizeSubjectKey mismatched PQ pubkey preservation
 	AssertEquals("", normalizeIDIfPublicKey("", nkeys.PrefixByteAccount), t)
-	pqKP1, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	pqKP1, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
-	pqKP2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	pqKP2, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqPub1, _ := pqKP1.PublicKey()
 	pqID1, _ := pqKP1.ID()
@@ -416,7 +416,7 @@ func TestDecoderAndUnverifiedTokenCoverage(t *testing.T) {
 	// asGeneric bad JSON and PQ v1 rejection
 	_, err = ParseGenericUnverified(hEd + "." + encodeToString([]byte(`{not-json`)) + "." + encodeToString(make([]byte, 64)))
 	AssertError(err, t)
-	pqOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	pqOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqOpID, _ := pqOpKP.ID()
 	pqV1Gen := buildRawV2Token(t, AlgorithmMLDSA44, pqOpKP, map[string]interface{}{
@@ -468,22 +468,22 @@ func TestCheckClaimBindingsCoverage(t *testing.T) {
 	srvKP := createServerNKey(t)
 	srvPub := publicKey(srvKP, t)
 
-	pqOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	pqOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqOpID, _ := pqOpKP.ID()
 	pqOpPub, _ := pqOpKP.PublicKey()
 
-	pqAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	pqAccKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqAccID, _ := pqAccKP.ID()
 	pqAccPub, _ := pqAccKP.PublicKey()
 
-	pqSrvKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	pqSrvKP, err := nkeys.CreatePair(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqSrvID, _ := pqSrvKP.ID()
 	pqSrvPub, _ := pqSrvKP.PublicKey()
 
-	pqSrvKP2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	pqSrvKP2, err := nkeys.CreatePair(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqSrvPub2, _ := pqSrvKP2.PublicKey()
 
@@ -607,26 +607,26 @@ func TestAdditionalDecoderCoverage(t *testing.T) {
 	usrKP := createUserNKey(t)
 	usrPub := publicKey(usrKP, t)
 
-	pqOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	pqOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqOpID, _ := pqOpKP.ID()
 	pqOpPub, _ := pqOpKP.PublicKey()
 
-	pqAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	pqAccKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqAccID, _ := pqAccKP.ID()
 	pqAccPub, _ := pqAccKP.PublicKey()
 
-	pqUsrKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	pqUsrKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqUsrID, _ := pqUsrKP.ID()
 	pqUsrPub, _ := pqUsrKP.PublicKey()
 
-	pqSrvKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	pqSrvKP, err := nkeys.CreatePair(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqSrvID, _ := pqSrvKP.ID()
 	pqSrvPub, _ := pqSrvKP.PublicKey()
-	pqSrvKP2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
+	pqSrvKP2, err := nkeys.CreatePair(nkeys.PrefixByteServer, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	pqSrvID2, _ := pqSrvKP2.ID()
 

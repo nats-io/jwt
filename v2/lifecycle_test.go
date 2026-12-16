@@ -31,7 +31,7 @@ type upgradeKey struct {
 
 func newUpgradeKey(t *testing.T, prefix nkeys.PrefixByte, alg nkeys.Alg) upgradeKey {
 	t.Helper()
-	kp, err := nkeys.CreatePairWithAlg(prefix, alg)
+	kp, err := nkeys.CreatePair(prefix, alg)
 	if err != nil {
 		t.Fatal(err)
 	}

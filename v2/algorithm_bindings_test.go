@@ -25,7 +25,7 @@ import (
 
 func edPair(t *testing.T, prefix nkeys.PrefixByte) (nkeys.KeyPair, string) {
 	t.Helper()
-	kp, err := nkeys.CreatePairWithAlg(prefix, nkeys.AlgEd25519)
+	kp, err := nkeys.CreatePair(prefix, nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func edPair(t *testing.T, prefix nkeys.PrefixByte) (nkeys.KeyPair, string) {
 
 func pqPair(t *testing.T, prefix nkeys.PrefixByte) (nkeys.KeyPair, string) {
 	t.Helper()
-	kp, err := nkeys.CreatePairWithAlg(prefix, nkeys.AlgMLDSA44)
+	kp, err := nkeys.CreatePair(prefix, nkeys.AlgMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,12 +56,12 @@ func TestRevocationCompact(t *testing.T) {
 }
 
 func TestPQRevocationNormalizationAndValidation(t *testing.T) {
-	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	accPub, _ := accKP.PublicKey()
 	ac := NewAccountClaims(accPub)
 
-	uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	uKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	uPub, _ := uKP.PublicKey()
 	uID, _ := uKP.ID()
@@ -96,7 +96,7 @@ func TestPQRevocationNormalizationAndValidation(t *testing.T) {
 	AssertTrue(vr.IsBlocking(false), t)
 
 	// Export revocation normalization and validation.
-	impKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	impKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	impPub, _ := impKP.PublicKey()
 	impID, _ := impKP.ID()

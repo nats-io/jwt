@@ -331,16 +331,16 @@ func TestJson(t *testing.T) {
 }
 
 func TestPQScopedSigningKeys(t *testing.T) {
-	opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	opKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	opPub, _ := opKP.PublicKey()
 
-	accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	accKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	accPub, _ := accKP.PublicKey()
 	accID, _ := accKP.ID()
 
-	skKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	skKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	skPub, _ := skKP.PublicKey()
 	skID, _ := skKP.ID()
@@ -366,7 +366,7 @@ func TestPQScopedSigningKeys(t *testing.T) {
 	AssertTrue(gotScope != nil, t)
 
 	// Scoped PQ user keeps PublicKey while HasEmptyPermissions() remains true!
-	uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	uKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	uPub, _ := uKP.PublicKey()
 	uc := NewUserClaims(uPub)

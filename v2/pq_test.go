@@ -73,30 +73,30 @@ func TestPQAlgorithmMatrix(t *testing.T) {
 			isPQ := alg.IsPostQuantum()
 			joseAlg := joseAlgForNKeyAlg(t, alg)
 
-			opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			opKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			AssertNoError(err, t)
 			opPub, _ := opKP.PublicKey()
 			opID, _ := opKP.ID()
 
-			opSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			opSK, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			AssertNoError(err, t)
 			opSKPub, _ := opSK.PublicKey()
 
-			accKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			accKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			AssertNoError(err, t)
 			accPub, _ := accKP.PublicKey()
 			accID, _ := accKP.ID()
 
-			accSK, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			accSK, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			AssertNoError(err, t)
 			accSKPub, _ := accSK.PublicKey()
 
-			uKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+			uKP, err := nkeys.CreatePair(nkeys.PrefixByteUser, alg)
 			AssertNoError(err, t)
 			uPub, _ := uKP.PublicKey()
 			uID, _ := uKP.ID()
 
-			srvKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteServer, alg)
+			srvKP, err := nkeys.CreatePair(nkeys.PrefixByteServer, alg)
 			AssertNoError(err, t)
 			srvID, _ := srvKP.ID()
 
@@ -219,7 +219,7 @@ func TestRFC9964StandaloneCryptoMLDSAVerification(t *testing.T) {
 			expectedJoseAlg := joseAlgForNKeyAlg(t, alg)
 
 			// Direction 1: jwt/v2 encodes -> raw Go crypto/mldsa verifies with empty context (RFC 9964) and rejects non-empty context.
-			opKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			opKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			AssertNoError(err, t)
 			opPub, err := opKP.PublicKey()
 			AssertNoError(err, t)
@@ -238,7 +238,7 @@ func TestRFC9964StandaloneCryptoMLDSAVerification(t *testing.T) {
 
 			rawSig, err := base64.RawURLEncoding.Strict().DecodeString(chunks[2])
 			AssertNoError(err, t)
-			_, rawPub, err := nkeys.DecodeWithAlg(nkeys.PrefixByteOperator, []byte(opPub))
+			_, rawPub, err := nkeys.Decode(nkeys.PrefixByteOperator, []byte(opPub))
 			AssertNoError(err, t)
 			stdPK, err := mldsa.NewPublicKey(params, rawPub)
 			AssertNoError(err, t)
@@ -255,7 +255,7 @@ func TestRFC9964StandaloneCryptoMLDSAVerification(t *testing.T) {
 			stdSK, err := mldsa.GenerateKey(params)
 			AssertNoError(err, t)
 			rawPub2 := stdSK.PublicKey().Bytes()
-			encPub2, err := nkeys.EncodeWithAlg(nkeys.PrefixByteAccount, alg, rawPub2)
+			encPub2, err := nkeys.Encode(nkeys.PrefixByteAccount, alg, rawPub2)
 			AssertNoError(err, t)
 			accPub2 := string(encPub2)
 			accID2, err := nkeys.IDFromPublicKey(accPub2)
@@ -317,7 +317,7 @@ func fromFixedRawSeed(t *testing.T, prefix nkeys.PrefixByte, alg nkeys.Alg, hexS
 	t.Helper()
 	raw, err := hex.DecodeString(hexSeed)
 	AssertNoError(err, t)
-	kp, err := nkeys.FromRawSeedWithAlg(prefix, alg, raw)
+	kp, err := nkeys.FromRawSeed(prefix, alg, raw)
 	AssertNoError(err, t)
 	return kp
 }
@@ -328,7 +328,7 @@ func makeValidVector(t *testing.T, name string, claimType ClaimType, selfVerifyi
 	AssertNoError(err, t)
 	id, err := signer.ID()
 	AssertNoError(err, t)
-	_, rawPub, err := nkeys.DecodeWithAlg(prefix, []byte(pub))
+	_, rawPub, err := nkeys.Decode(prefix, []byte(pub))
 	AssertNoError(err, t)
 	chunks := strings.Split(tok, ".")
 	AssertEquals(3, len(chunks), t)
@@ -750,11 +750,11 @@ func TestPQCrossLanguageVectors(t *testing.T) {
 
 func FuzzParseUnverified(f *testing.F) {
 	// Seed with valid classical, PQ, and malformed inputs.
-	edKP, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
+	edKP, _ := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgEd25519)
 	edPub, _ := edKP.PublicKey()
 	edTok, _ := NewOperatorClaims(edPub).Encode(edKP)
 
-	pqKP, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
+	pqKP, _ := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44)
 	pqPub, _ := pqKP.PublicKey()
 	pqTok, _ := NewOperatorClaims(pqPub).Encode(pqKP)
 
@@ -785,7 +785,7 @@ func FuzzParseUnverified(f *testing.F) {
 func TestPQJWTDomainSeparationContext(t *testing.T) {
 	for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87} {
 		t.Run(alg.String(), func(t *testing.T) {
-			op, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, alg)
+			op, err := nkeys.CreatePair(nkeys.PrefixByteOperator, alg)
 			if err != nil {
 				t.Fatal(err)
 			}

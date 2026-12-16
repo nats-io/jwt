@@ -638,13 +638,13 @@ func TestImportAllowTrace(t *testing.T) {
 }
 
 func TestPQImportOfflineValidation(t *testing.T) {
-	expKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	expKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	expID, _ := expKP.ID()
 	expPub, _ := expKP.PublicKey()
 	expAC := NewAccountClaims(expPub)
 
-	impKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	impKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	impID, _ := impKP.ID()
 	impPub, _ := impKP.PublicKey()
@@ -716,7 +716,7 @@ func TestPQImportOfflineValidation(t *testing.T) {
 	}
 
 	// ValidateWithResolver rejects a forged PQ activation signed by a different key.
-	otherKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+	otherKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 	AssertNoError(err, t)
 	forgedTok, err := act.Encode(otherKP)
 	AssertNoError(err, t)

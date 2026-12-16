@@ -39,7 +39,7 @@ NKeys supports post-quantum [ML-DSA (FIPS 204)](https://csrc.nist.gov/pubs/fips/
 
 ### Migration Notes
 
-- **Go & `nkeys` version**: `jwt/v2` PQ support requires Go 1.27+ (`crypto/mldsa`) and `github.com/nats-io/nkeys` `v0.5.0`+ (`nkeys.Create*()` defaults to classical `Ed25519`/`X25519`; use `nkeys.CreatePairWithAlg(prefix, nkeys.AlgMLDSA44)` to generate post-quantum keys).
+- **Go & `nkeys` version**: `jwt/v2` PQ support requires Go 1.27+ (`crypto/mldsa`) and `github.com/nats-io/nkeys` `v1.0.0`+. Key pairs are created with an explicit algorithm: `nkeys.Create*(nkeys.AlgEd25519)` for classical keys, `nkeys.CreatePair(prefix, nkeys.AlgMLDSA44)` for post-quantum ones.
 - **Server `max_control_line`**: ML-DSA user JWTs and signatures are larger than Ed25519 (typically ~6–10 KiB for `ML-DSA-44` up to ~15+ KiB for `ML-DSA-87`); ensure NATS servers increase `max_control_line` accordingly when accepting PQ `CONNECT` frames.
 - **`WithAllowedAlgorithms` scope**: Policy options passed to `Decode*` / `Verify*` govern the verified token's outer JOSE `alg` (checked before invoking any `KeyResolver`). Multiple `WithAllowedAlgorithms` options intersect; pass the same options to `Import.ValidateWithResolver` when validating PQ activation tokens.
 
@@ -51,9 +51,9 @@ Verify-only RFC 9964 and NATS PQ JWT vectors (valid and negative cases) are publ
 
 ```go
 // create an operator key pair (private key).
-// Note: nkeys.Create*() defaults to Ed25519; to generate post-quantum keys,
-// use nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44).
-okp, err := nkeys.CreateOperator()
+// Note: this creates an Ed25519 key; to generate a post-quantum key, use
+// nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA44).
+okp, err := nkeys.CreateOperator(nkeys.AlgEd25519)
 if err != nil {
   t.Fatal(err)
 }
@@ -67,7 +67,7 @@ if err != nil {
 oc := jwt.NewOperatorClaims(opk)
 oc.Name = "O"
 // add an operator signing key to sign accounts
-oskp, err := nkeys.CreateOperator()
+oskp, err := nkeys.CreateOperator(nkeys.AlgEd25519)
 if err != nil {
   t.Fatal(err)
 }
@@ -87,7 +87,7 @@ if err != nil {
 }
 
 // create an account keypair
-akp, err := nkeys.CreateAccount()
+akp, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 if err != nil {
   t.Fatal(err)
 }
@@ -100,7 +100,7 @@ if err != nil {
 ac := jwt.NewAccountClaims(apk)
 ac.Name = "A"
 // create a signing key that we can use for issuing users
-askp, err := nkeys.CreateAccount()
+askp, err := nkeys.CreateAccount(nkeys.AlgEd25519)
 if err != nil {
   t.Fatal(err)
 }
@@ -150,7 +150,7 @@ if !oc.DidSign(ac) {
 // because they will be signed by the account. The server will
 // look up the account get a list of keys the account has and
 // verify that the user was issued by one of those keys
-ukp, err := nkeys.CreateUser()
+ukp, err := nkeys.CreateUser(nkeys.AlgEd25519)
 if err != nil {
   t.Fatal(err)
 }
@@ -271,7 +271,7 @@ Existing accounts keep their immutable `sub` (`ac.AccountID()`) forever while ro
 //   oldAccPub  string              // outgoing account public key (optional transition signing key)
 
 // 1. Create the new PQ principal keypair (ML-DSA-44/65/87).
-newAccKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
+newAccKP, err := nkeys.CreatePair(nkeys.PrefixByteAccount, nkeys.AlgMLDSA44)
 if err != nil {
   t.Fatal(err)
 }
@@ -294,7 +294,7 @@ if err != nil {
 
 // 3. Users signed by the rotated PQ principal key (or any PQ signing key) set
 //    IssuerAccount to the immutable AccountID() so servers resolve the account.
-userKP, _ := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+userKP, _ := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
 userPub, _ := userKP.PublicKey()
 uc := jwt.NewUserClaims(userPub)
 uc.IssuerAccount = nextAC.AccountID()
@@ -318,7 +318,7 @@ if err != nil {
 
 // Create the new PQ Operator root keypair and self-signed Operator JWT,
 // retaining O_old in SigningKeys and preserving SystemAccount.
-newOpKP, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
+newOpKP, err := nkeys.CreatePair(nkeys.PrefixByteOperator, nkeys.AlgMLDSA65)
 if err != nil {
   t.Fatal(err)
 }
