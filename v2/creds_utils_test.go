@@ -128,12 +128,9 @@ func Test_ParseDecoratedJWT(t *testing.T) {
 }
 
 func Test_ParseDecoratedJWTBad(t *testing.T) {
-	v, err := ParseDecoratedJWT([]byte("foo"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v != "foo" {
-		t.Fatal("unexpected input was not returned")
+	// input that isn't a jwt isn't returned as one
+	if v, err := ParseDecoratedJWT([]byte("foo")); err == nil {
+		t.Fatalf("expected an error, got %q", v)
 	}
 }
 
@@ -449,6 +446,39 @@ func Test_PQCredsUtilsAndIssueUserJWT(t *testing.T) {
 	AssertNoError(err, t)
 	if _, err := ParseDecoratedUserNKey(accSeedPEM); err == nil {
 		t.Fatal("expected ParseDecoratedUserNKey to reject PQ account seed")
+	}
+}
+
+// creds written by FormatUserConfig still parse after templates and editors
+// add whitespace
+func Test_FormatUserConfigParsesWithWhitespace(t *testing.T) {
+	akp := createAccountNKey(t)
+	ukp := createUserNKey(t)
+	token, err := NewUserClaims(publicKey(ukp, t)).Encode(akp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, _ := ukp.Seed()
+	creds, err := FormatUserConfig(token, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]string{
+		"as-is":  string(creds),
+		"yaml":   "  " + strings.ReplaceAll(string(creds), "\n", " \r\n  "),
+		"blanks": strings.ReplaceAll(string(creds), "\n", "\n\n"),
+	} {
+		v, err := ParseDecoratedJWT([]byte(c))
+		if err != nil || v != token {
+			t.Fatalf("%s: ParseDecoratedJWT = %q, %v", name, v, err)
+		}
+		kp, err := ParseDecoratedUserNKey([]byte(c))
+		if err != nil {
+			t.Fatalf("%s: ParseDecoratedUserNKey = %v", name, err)
+		}
+		if got, _ := kp.Seed(); string(got) != string(seed) {
+			t.Fatalf("%s: seed mismatch", name)
+		}
 	}
 }
 

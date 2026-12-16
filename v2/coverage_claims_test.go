@@ -454,12 +454,12 @@ func TestCredsUtilsCoverage(t *testing.T) {
 	_, err = FormatUserConfig(accTok, usrSeed)
 	AssertError(err, t)
 
-	// ParseDecoratedNKey fallback 2-block PEM without "NKEY SEED" label, bad prefix, invalid seed
+	// ParseDecoratedNKey: blocks are found by label, not position, so a seed in
+	// a block not labeled NKEY SEED isn't found; bad prefix, invalid seed
 	twoBlock := "-----BEGIN BLOCK1-----\n" + uTok + "\n-----END BLOCK1-----\n" +
 		"-----BEGIN BLOCK2-----\n" + string(usrSeed) + "\n-----END BLOCK2-----\n"
-	kp, err := ParseDecoratedNKey([]byte(twoBlock))
-	AssertNoError(err, t)
-	kp.Wipe()
+	_, err = ParseDecoratedNKey([]byte(twoBlock))
+	AssertError(err, t)
 
 	twoBlockBadPrefix := "-----BEGIN BLOCK1-----\n" + uTok + "\n-----END BLOCK1-----\n" +
 		"-----BEGIN BLOCK2-----\nNOTASEED\n-----END BLOCK2-----\n"
