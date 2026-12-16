@@ -529,3 +529,25 @@ func Test_DecorateJWTTrimsWhitespace(t *testing.T) {
 	AssertNoError(err, t)
 	AssertEquals(string(want), string(got), t)
 }
+
+// values nkeys can't write as a block are refused, and only operator,
+// account and user seeds are parsed
+func Test_DecoratedRejects(t *testing.T) {
+	if _, err := formatJwt("user", "not a jwt"); err == nil {
+		t.Fatal("formatJwt accepted a value that isn't a jwt")
+	}
+	if _, err := DecorateSeed([]byte("SUAB!@#")); err == nil {
+		t.Fatal("DecorateSeed accepted a value that isn't a seed")
+	}
+	for _, p := range []nkeys.PrefixByte{nkeys.PrefixByteServer, nkeys.PrefixByteCluster, nkeys.PrefixByteCurve} {
+		kp, err := nkeys.CreatePair(p, nkeys.AlgEd25519)
+		if p == nkeys.PrefixByteCurve {
+			kp, err = nkeys.CreateCurveKeys(nkeys.AlgX25519)
+		}
+		AssertNoError(err, t)
+		seed, _ := kp.Seed()
+		if _, err := ParseDecoratedNKey(seed); err == nil {
+			t.Fatalf("ParseDecoratedNKey accepted a %v seed", p)
+		}
+	}
+}
