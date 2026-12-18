@@ -17,6 +17,7 @@ package jwt
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -50,7 +51,7 @@ func Test_DecorateJwt(t *testing.T) {
 	if !strings.Contains(s, "eyJ0") {
 		t.Fatal("doesn't contain public key")
 	}
-	if !strings.Contains(s, "-END NATS USER JWT------\n\n") {
+	if !strings.Contains(s, "-END NATS USER JWT-----\n\n") {
 		t.Fatal("doesn't contain expected footer")
 	}
 }
@@ -97,7 +98,7 @@ func validateSeed(t *testing.T, decorated []byte, nk nkeys.KeyPair) {
 	if !strings.Contains(s, string(seed)) {
 		t.Fatal("doesn't contain the seed")
 	}
-	if !strings.Contains(s, fmt.Sprintf("-END %s NKEY SEED------\n\n", kind)) {
+	if !strings.Contains(s, fmt.Sprintf("-END %s NKEY SEED-----\n\n", kind)) {
 		t.Fatal("doesn't contain expected seed footer")
 	}
 }
@@ -312,7 +313,7 @@ func Test_DecorateSeedShortInput(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected error for input %q", input)
 		}
-		if err.Error() != "seed is too short" {
+		if !errors.Is(err, nkeys.ErrInvalidBlock) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	}
@@ -549,5 +550,80 @@ func Test_DecoratedRejects(t *testing.T) {
 		if _, err := ParseDecoratedNKey(seed); err == nil {
 			t.Fatalf("ParseDecoratedNKey accepted a %v seed", p)
 		}
+	}
+}
+
+// a jwt with surrounding whitespace, such as a token read from a file with
+// its final newline, is formatted
+func Test_FormatUserConfigTrimsJWT(t *testing.T) {
+	token, kp := makeJWT(t)
+	seed := seedKey(kp, t)
+	d, err := FormatUserConfig(token+"\n", seed)
+	if err != nil {
+		t.Fatalf("FormatUserConfig = %v", err)
+	}
+	if v, err := ParseDecoratedJWT(d); err != nil || v != token {
+		t.Fatalf("ParseDecoratedJWT = %v", err)
+	}
+}
+
+// the deprecated functions return nkeys' errors, so errors.Is works on
+// nkeys' sentinels
+func Test_ParseDecoratedErrorsAreNkeys(t *testing.T) {
+	if _, err := ParseDecoratedJWT([]byte("-----BEGIN FOO-----\nbar\n-----END FOO-----\n")); !errors.Is(err, nkeys.ErrNoJWTFound) {
+		t.Fatalf("ParseDecoratedJWT = %v, want %v", err, nkeys.ErrNoJWTFound)
+	}
+	if _, err := ParseDecoratedNKey([]byte("nothing here")); !errors.Is(err, nkeys.ErrNoSeedFound) {
+		t.Fatalf("ParseDecoratedNKey = %v, want %v", err, nkeys.ErrNoSeedFound)
+	}
+	akp := createAccountNKey(t)
+	aseed, err := akp.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := DecorateSeed(aseed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseDecoratedUserNKey(d); !errors.Is(err, nkeys.ErrInvalidUserSeed) {
+		t.Fatalf("ParseDecoratedUserNKey = %v, want %v", err, nkeys.ErrInvalidUserSeed)
+	}
+}
+
+// DecorateSeed labels a seed of any role, and refuses one that doesn't
+// decode with nkeys' error
+func Test_DecorateSeedAnyRole(t *testing.T) {
+	skp, err := nkeys.CreateServer(nkeys.AlgEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := skp.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := DecorateSeed(seed)
+	if err != nil || !bytes.Contains(d, []byte("-----BEGIN SERVER NKEY SEED-----\n")) {
+		t.Fatalf("DecorateSeed = %v", err)
+	}
+	bad := append([]byte(nil), seed...)
+	if bad[len(bad)-1] == 'A' {
+		bad[len(bad)-1] = 'B'
+	} else {
+		bad[len(bad)-1] = 'A'
+	}
+	if _, err := DecorateSeed(bad); !errors.Is(err, nkeys.ErrInvalidChecksum) {
+		t.Fatalf("DecorateSeed = %v, want %v", err, nkeys.ErrInvalidChecksum)
+	}
+}
+
+// creds hold a user key: an account seed is refused with nkeys' error
+func Test_FormatUserConfigNeedsUserSeed(t *testing.T) {
+	token, _ := makeJWT(t)
+	aseed, err := createAccountNKey(t).Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FormatUserConfig(token, aseed); !errors.Is(err, nkeys.ErrInvalidUserSeed) {
+		t.Fatalf("FormatUserConfig = %v, want %v", err, nkeys.ErrInvalidUserSeed)
 	}
 }
