@@ -605,11 +605,13 @@ func Test_DecorateSeedAnyRole(t *testing.T) {
 	if err != nil || !bytes.Contains(d, []byte("-----BEGIN SERVER NKEY SEED-----\n")) {
 		t.Fatalf("DecorateSeed = %v", err)
 	}
+	// a character in the middle is all data, so changing it breaks only the
+	// checksum; the last one also holds padding bits
 	bad := append([]byte(nil), seed...)
-	if bad[len(bad)-1] == 'A' {
-		bad[len(bad)-1] = 'B'
+	if i := len(bad) / 2; bad[i] == 'A' {
+		bad[i] = 'B'
 	} else {
-		bad[len(bad)-1] = 'A'
+		bad[i] = 'A'
 	}
 	if _, err := DecorateSeed(bad); !errors.Is(err, nkeys.ErrInvalidChecksum) {
 		t.Fatalf("DecorateSeed = %v, want %v", err, nkeys.ErrInvalidChecksum)
