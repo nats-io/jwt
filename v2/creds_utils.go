@@ -66,29 +66,17 @@ func formatJwt(kind string, jwtString string) ([]byte, error) {
 // the seed in the form:
 //
 //	************************* IMPORTANT *************************
-//	NKEY Seed printed below can be used sign and prove identity.
+//	NKEY Seed printed below can be used to sign and prove identity.
 //	NKEYs are sensitive and should be treated as secrets.
 //
 //	-----BEGIN USER NKEY SEED-----
 //	SUAIO3FHUX5PNV2LQIIP7TZ3N4L7TX3W53MQGEIVYFIGA635OZCKEYHFLM
-//	------END USER NKEY SEED------
+//	-----END USER NKEY SEED-----
+//
+// The block is nkeys.DecorateSeed's: it's labeled for the seed's role, and
+// the seed must decode.
 func DecorateSeed(seed []byte) ([]byte, error) {
-	ts := bytes.TrimSpace(seed)
-	if len(ts) < 2 {
-		return nil, errors.New("seed is too short")
-	}
-	var b nkeys.Block
-	switch string(ts[0:2]) {
-	case "SU":
-		b = nkeys.BlockUserSeed
-	case "SA":
-		b = nkeys.BlockAccountSeed
-	case "SO":
-		b = nkeys.BlockOperatorSeed
-	default:
-		return nil, errors.New("seed is not an operator, account or user seed")
-	}
-	block, err := nkeys.DecorateBlock(b, ts)
+	block, err := nkeys.DecorateSeed(seed)
 	if err != nil {
 		return nil, err
 	}
@@ -106,15 +94,15 @@ NKEYs are sensitive and should be treated as secrets.
 // An user config file looks like this:
 //  -----BEGIN NATS USER JWT-----
 //  eyJ0eXAiOiJqd3QiLCJhbGciOiJlZDI1NTE5...
-//  ------END NATS USER JWT------
+//  -----END NATS USER JWT-----
 //
 //  ************************* IMPORTANT *************************
-//  NKEY Seed printed below can be used sign and prove identity.
+//  NKEY Seed printed below can be used to sign and prove identity.
 //  NKEYs are sensitive and should be treated as secrets.
 //
 //  -----BEGIN USER NKEY SEED-----
 //  SUAIO3FHUX5PNV2LQIIP7TZ3N4L7TX3W53MQGEIVYFIGA635OZCKEYHFLM
-//  ------END USER NKEY SEED------
+//  -----END USER NKEY SEED-----
 
 // FormatUserConfig returns a decorated file with a decorated JWT and decorated seed.
 // Classical Ed25519 user JWTs are signature-verified; post-quantum user JWTs
@@ -122,6 +110,7 @@ NKEYs are sensitive and should be treated as secrets.
 // including subject/public_key binding. Use FormatUserConfigWithKey to also
 // verify a post-quantum user JWT signature against the issuing account key.
 func FormatUserConfig(jwtString string, seed []byte) ([]byte, error) {
+	jwtString = strings.TrimSpace(jwtString)
 	gc, err := verifiedOrParsedClaims(jwtString)
 	if err != nil {
 		return nil, err
@@ -132,6 +121,7 @@ func FormatUserConfig(jwtString string, seed []byte) ([]byte, error) {
 // FormatUserConfigWithKey verifies jwtString using issuerPublicKey before
 // formatting the user credentials file.
 func FormatUserConfigWithKey(jwtString string, seed []byte, issuerPublicKey string, opts ...VerifyOption) ([]byte, error) {
+	jwtString = strings.TrimSpace(jwtString)
 	gc, err := DecodeWithKey(jwtString, issuerPublicKey, opts...)
 	if err != nil {
 		return nil, err
@@ -156,15 +146,15 @@ func formatUserConfigFromClaims(gc Claims, jwtString string, seed []byte) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	if !bytes.HasPrefix(bytes.TrimSpace(seed), []byte("SU")) {
-		return nil, fmt.Errorf("nkey seed is not an user seed")
-	}
-
 	kp, err := nkeys.FromSeed(seed)
 	if err != nil {
 		return nil, err
 	}
 	defer kp.Wipe()
+	// creds hold a user key; the role comes from the decoded seed
+	if err := nkeys.CompatibleKeyPair(kp, nkeys.PrefixByteUser); err != nil {
+		return nil, nkeys.ErrInvalidUserSeed
+	}
 	id, err := kp.ID()
 	if err != nil {
 		return nil, err
@@ -195,55 +185,32 @@ func formatUserConfigFromClaims(gc Claims, jwtString string, seed []byte) ([]byt
 }
 
 // ParseDecoratedJWT returns the JWT in a creds or jwt file, decorated or
-// not, using nkeys' decorated block parsing.
+// not, as nkeys.ParseDecoratedJWT does.
 //
-// Deprecated: use nkeys.FindBlock with nkeys.BlockJWT.
+// Deprecated: use nkeys.FindBlock with nkeys.BlockJWT to read only well
+// formed armor, or nkeys.FindBlockNonStrict to read what this function reads.
 func ParseDecoratedJWT(contents []byte) (string, error) {
-	v, err := nkeys.FindBlock(contents, nkeys.BlockJWT)
-	if err != nil {
-		return "", err
-	}
-	return string(v), nil
+	return nkeys.ParseDecoratedJWT(contents)
 }
 
 // ParseDecoratedNKey returns the key pair for the operator, account or user
-// seed in a creds or seed file, decorated or not, using nkeys' decorated
-// block parsing.
+// seed in a creds or seed file, decorated or not, as nkeys.ParseDecoratedNKey
+// does.
 //
-// Deprecated: use nkeys.FindBlock with nkeys.BlockSeed and nkeys.FromSeed.
+// Deprecated: use nkeys.FindBlock with nkeys.BlockSeed and nkeys.FromSeed to
+// read only well formed armor, or nkeys.FindBlockNonStrict to read what this
+// function reads.
 func ParseDecoratedNKey(contents []byte) (nkeys.KeyPair, error) {
-	seed, err := nkeys.FindBlock(contents, nkeys.BlockSeed)
-	if err != nil {
-		if errors.Is(err, nkeys.ErrNoBlockFound) {
-			return nil, errors.New("no nkey seed found")
-		}
-		return nil, errors.New("doesn't contain a seed nkey")
-	}
-	kp, err := nkeys.FromSeed(seed)
-	if err != nil {
-		return nil, err
-	}
-	if err := nkeys.CompatibleKeyPair(kp, nkeys.PrefixByteOperator, nkeys.PrefixByteAccount, nkeys.PrefixByteUser); err != nil {
-		kp.Wipe()
-		return nil, errors.New("doesn't contain a seed nkey")
-	}
-	return kp, nil
+	return nkeys.ParseDecoratedNKey(contents)
 }
 
-// ParseDecoratedUserNKey is ParseDecoratedNKey for user seeds only.
+// ParseDecoratedUserNKey is ParseDecoratedNKey for user seeds only, as
+// nkeys.ParseDecoratedUserNKey does.
 //
 // Deprecated: use nkeys.FindBlock with nkeys.BlockSeed and nkeys.FromSeed,
 // and check the key is a user key.
 func ParseDecoratedUserNKey(contents []byte) (nkeys.KeyPair, error) {
-	nk, err := ParseDecoratedNKey(contents)
-	if err != nil {
-		return nil, err
-	}
-	if err := nkeys.CompatibleKeyPair(nk, nkeys.PrefixByteUser); err != nil {
-		nk.Wipe()
-		return nil, errors.New("doesn't contain an user seed nkey")
-	}
-	return nk, nil
+	return nkeys.ParseDecoratedUserNKey(contents)
 }
 
 // IssueUserJWT takes an account scoped signing key, account id, and use public key (and optionally a user's name, an expiration duration and tags) and returns a valid signed JWT.
