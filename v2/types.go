@@ -74,8 +74,8 @@ func (t ExportType) String() string {
 }
 
 // MarshalJSON marshals the enum as a quoted json string
-func (t *ExportType) MarshalJSON() ([]byte, error) {
-	switch *t {
+func (t ExportType) MarshalJSON() ([]byte, error) {
+	switch t {
 	case Stream:
 		return []byte("\"stream\""), nil
 	case Service:

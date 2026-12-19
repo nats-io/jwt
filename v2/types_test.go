@@ -17,6 +17,7 @@ package jwt
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"os"
 	"regexp"
 	"strings"
@@ -435,4 +436,16 @@ func TestInvalidInfo(t *testing.T) {
 			t.Errorf("invalid info needs to be blocking")
 		}
 	}
+}
+
+func TestExportTypeJSONNotAddressable(t *testing.T) {
+	b, err := json.Marshal(Stream)
+	AssertNoError(err, t)
+	AssertEquals(`"stream"`, string(b), t)
+
+	b, err = json.Marshal(map[string]Import{"a": {Subject: "foo", Type: Service}})
+	AssertNoError(err, t)
+	var imports map[string]Import
+	AssertNoError(json.Unmarshal(b, &imports), t)
+	AssertEquals(Service, imports["a"].Type, t)
 }
