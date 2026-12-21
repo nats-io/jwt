@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -29,7 +30,6 @@ import (
 // Self-verifying tokens (including all classical Ed25519 JWTs) are verified;
 // non-self-verifying PQ child tokens are parsed once and checked structurally.
 func DecorateJWT(jwtString string) ([]byte, error) {
-	jwtString = strings.TrimSpace(jwtString)
 	gc, err := verifiedOrParsedClaims(jwtString)
 	if err != nil {
 		return nil, err
@@ -55,11 +55,18 @@ func verifiedOrParsedClaims(jwtString string) (Claims, error) {
 }
 
 func formatJwt(kind string, jwtString string) ([]byte, error) {
-	b, err := nkeys.DecorateBlock(nkeys.Block("NATS "+strings.ToUpper(kind)+" JWT"), []byte(jwtString))
+	templ := `-----BEGIN NATS %s JWT-----
+%s
+------END NATS %s JWT------
+
+`
+	w := bytes.NewBuffer(nil)
+	kind = strings.ToUpper(kind)
+	_, err := fmt.Fprintf(w, templ, kind, jwtString, kind)
 	if err != nil {
 		return nil, err
 	}
-	return append(b, '\n'), nil
+	return w.Bytes(), nil
 }
 
 // DecorateSeed takes a seed and returns a string that wraps
@@ -73,35 +80,51 @@ func formatJwt(kind string, jwtString string) ([]byte, error) {
 //	SUAIO3FHUX5PNV2LQIIP7TZ3N4L7TX3W53MQGEIVYFIGA635OZCKEYHFLM
 //	------END USER NKEY SEED------
 func DecorateSeed(seed []byte) ([]byte, error) {
+	w := bytes.NewBuffer(nil)
 	ts := bytes.TrimSpace(seed)
 	if len(ts) < 2 {
 		return nil, errors.New("seed is too short")
 	}
-	var b nkeys.Block
-	switch string(ts[0:2]) {
+	pre := string(ts[0:2])
+	kind := ""
+	switch pre {
 	case "SU":
-		b = nkeys.BlockUserSeed
+		kind = "USER"
 	case "SA":
-		b = nkeys.BlockAccountSeed
+		kind = "ACCOUNT"
 	case "SO":
-		b = nkeys.BlockOperatorSeed
+		kind = "OPERATOR"
 	default:
 		return nil, errors.New("seed is not an operator, account or user seed")
 	}
-	block, err := nkeys.DecorateBlock(b, ts)
-	if err != nil {
-		return nil, err
-	}
-	w := bytes.NewBuffer(nil)
-	w.WriteString(`************************* IMPORTANT *************************
+	header := `************************* IMPORTANT *************************
 NKEY Seed printed below can be used to sign and prove identity.
 NKEYs are sensitive and should be treated as secrets.
 
-`)
-	w.Write(block)
-	w.WriteString("\n*************************************************************\n")
+-----BEGIN %s NKEY SEED-----
+`
+	_, err := fmt.Fprintf(w, header, kind)
+	if err != nil {
+		return nil, err
+	}
+	w.Write(ts)
+
+	footer := `
+------END %s NKEY SEED------
+
+*************************************************************
+`
+	_, err = fmt.Fprintf(w, footer, kind)
+	if err != nil {
+		return nil, err
+	}
 	return w.Bytes(), nil
 }
+
+var userConfigRE = regexp.MustCompile(`\s*(?:(?:[-]{3,}.*[-]{3,}\r?\n)([\w\-.=]+)(?:\r?\n[-]{3,}.*[-]{3,}(\r?\n|\z)))`)
+var jwtBlockRE = regexp.MustCompile(`(?i)[-]{3,}\s*BEGIN\b[^\r\n]*\bJWT\s*[-]{3,}\r?\n([\w\-.=]+)\r?\n[-]{3,}\s*END\b[^\r\n]*\bJWT\s*[-]{3,}(?:\r?\n|\z)`)
+var seedBlockRE = regexp.MustCompile(`(?i)[-]{3,}\s*BEGIN\b[^\r\n]*\bNKEY\s+SEED\s*[-]{3,}\r?\n([\w\-.=]+)\r?\n[-]{3,}\s*END\b[^\r\n]*\bNKEY\s+SEED\s*[-]{3,}(?:\r?\n|\z)`)
+var anyPEMBlockRE = regexp.MustCompile(`(?i)[-]{3,}\s*BEGIN\b`)
 
 // An user config file looks like this:
 //  -----BEGIN NATS USER JWT-----
@@ -194,46 +217,64 @@ func formatUserConfigFromClaims(gc Claims, jwtString string, seed []byte) ([]byt
 	return w.Bytes(), nil
 }
 
-// ParseDecoratedJWT returns the JWT in a creds or jwt file, decorated or
-// not, using nkeys' decorated block parsing.
-//
-// Deprecated: use nkeys.FindBlock with nkeys.BlockJWT.
+// ParseDecoratedJWT takes a creds file and returns the JWT portion.
+// When PEM-style headers are present, only a labeled JWT block is extracted so
+// private NKey seeds can never be returned as a JWT.
 func ParseDecoratedJWT(contents []byte) (string, error) {
-	v, err := nkeys.FindBlock(contents, nkeys.BlockJWT)
-	if err != nil {
-		return "", err
+	if match := jwtBlockRE.FindSubmatch(contents); len(match) > 1 {
+		raw := match[1]
+		tmp := make([]byte, len(raw))
+		copy(tmp, raw)
+		return string(tmp), nil
 	}
-	return string(v), nil
+	if anyPEMBlockRE.Match(contents) {
+		return "", errors.New("no JWT block found in decorated input")
+	}
+	trimmed := bytes.TrimSpace(contents)
+	if len(trimmed) > 0 && nkeys.Prefix(string(trimmed)) == nkeys.PrefixByteSeed {
+		return "", errors.New("input contains an NKey seed rather than a JWT")
+	}
+	return string(contents), nil
 }
 
-// ParseDecoratedNKey returns the key pair for the operator, account or user
-// seed in a creds or seed file, decorated or not, using nkeys' decorated
-// block parsing.
-//
-// Deprecated: use nkeys.FindBlock with nkeys.BlockSeed and nkeys.FromSeed.
+// ParseDecoratedNKey takes a creds file, finds the NKey portion and creates a
+// key pair from it.
 func ParseDecoratedNKey(contents []byte) (nkeys.KeyPair, error) {
-	seed, err := nkeys.FindBlock(contents, nkeys.BlockSeed)
-	if err != nil {
-		if errors.Is(err, nkeys.ErrNoBlockFound) {
-			return nil, errors.New("no nkey seed found")
+	var seed []byte
+
+	if match := seedBlockRE.FindSubmatch(contents); len(match) > 1 {
+		seed = match[1]
+	} else if items := userConfigRE.FindAllSubmatch(contents, -1); len(items) > 1 {
+		seed = items[1][1]
+	} else {
+		lines := bytes.Split(contents, []byte("\n"))
+		for _, line := range lines {
+			trimmed := bytes.TrimSpace(line)
+			if bytes.HasPrefix(trimmed, []byte("SO")) ||
+				bytes.HasPrefix(trimmed, []byte("SA")) ||
+				bytes.HasPrefix(trimmed, []byte("SU")) {
+				seed = trimmed
+				break
+			}
 		}
+	}
+	if seed == nil {
+		return nil, errors.New("no nkey seed found")
+	}
+	if !bytes.HasPrefix(seed, []byte("SO")) &&
+		!bytes.HasPrefix(seed, []byte("SA")) &&
+		!bytes.HasPrefix(seed, []byte("SU")) {
 		return nil, errors.New("doesn't contain a seed nkey")
 	}
 	kp, err := nkeys.FromSeed(seed)
 	if err != nil {
 		return nil, err
 	}
-	if err := nkeys.CompatibleKeyPair(kp, nkeys.PrefixByteOperator, nkeys.PrefixByteAccount, nkeys.PrefixByteUser); err != nil {
-		kp.Wipe()
-		return nil, errors.New("doesn't contain a seed nkey")
-	}
 	return kp, nil
 }
 
-// ParseDecoratedUserNKey is ParseDecoratedNKey for user seeds only.
-//
-// Deprecated: use nkeys.FindBlock with nkeys.BlockSeed and nkeys.FromSeed,
-// and check the key is a user key.
+// ParseDecoratedUserNKey takes a creds file, finds the NKey portion and creates a
+// key pair from it. Similar to ParseDecoratedNKey but fails for non-user keys.
 func ParseDecoratedUserNKey(contents []byte) (nkeys.KeyPair, error) {
 	nk, err := ParseDecoratedNKey(contents)
 	if err != nil {
