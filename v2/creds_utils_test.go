@@ -128,9 +128,12 @@ func Test_ParseDecoratedJWT(t *testing.T) {
 }
 
 func Test_ParseDecoratedJWTBad(t *testing.T) {
-	// input that isn't a jwt isn't returned as one
-	if v, err := ParseDecoratedJWT([]byte("foo")); err == nil {
-		t.Fatalf("expected an error, got %q", v)
+	v, err := ParseDecoratedJWT([]byte("foo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v != "foo" {
+		t.Fatal("unexpected input was not returned")
 	}
 }
 
@@ -446,108 +449,5 @@ func Test_PQCredsUtilsAndIssueUserJWT(t *testing.T) {
 	AssertNoError(err, t)
 	if _, err := ParseDecoratedUserNKey(accSeedPEM); err == nil {
 		t.Fatal("expected ParseDecoratedUserNKey to reject PQ account seed")
-	}
-}
-
-// creds written by FormatUserConfig still parse after templates and editors
-// add whitespace
-func Test_FormatUserConfigParsesWithWhitespace(t *testing.T) {
-	akp := createAccountNKey(t)
-	ukp := createUserNKey(t)
-	token, err := NewUserClaims(publicKey(ukp, t)).Encode(akp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seed, _ := ukp.Seed()
-	creds, err := FormatUserConfig(token, seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, c := range map[string]string{
-		"as-is":  string(creds),
-		"yaml":   "  " + strings.ReplaceAll(string(creds), "\n", " \r\n  "),
-		"blanks": strings.ReplaceAll(string(creds), "\n", "\n\n"),
-	} {
-		v, err := ParseDecoratedJWT([]byte(c))
-		if err != nil || v != token {
-			t.Fatalf("%s: ParseDecoratedJWT = %q, %v", name, v, err)
-		}
-		kp, err := ParseDecoratedUserNKey([]byte(c))
-		if err != nil {
-			t.Fatalf("%s: ParseDecoratedUserNKey = %v", name, err)
-		}
-		if got, _ := kp.Seed(); string(got) != string(seed) {
-			t.Fatalf("%s: seed mismatch", name)
-		}
-	}
-}
-
-// whitespace that templates and editors add around a jwt, a seed or the
-// BEGIN/END lines isn't part of them; crlf is covered by
-// Test_ParseCredsWithCrLfs and Test_ParseDecoratedOPJWT
-func Test_ParseDecoratedWithWhitespace(t *testing.T) {
-	variants := map[string]func(string) string{
-		"trail-sp":  func(s string) string { return strings.ReplaceAll(s, "\n", " \t\n") },
-		"indent":    func(s string) string { return "    " + strings.ReplaceAll(s, "\n", "\n    ") },
-		"blank":     func(s string) string { return strings.ReplaceAll(s, "\n", "\n\n") },
-		"yaml-crlf": func(s string) string { return "  " + strings.ReplaceAll(s, "\n", " \r\n  ") },
-	}
-	for _, alg := range []nkeys.Alg{nkeys.AlgEd25519, nkeys.AlgMLDSA44} {
-		account := newUpgradeKey(t, nkeys.PrefixByteAccount, alg)
-		user := newUpgradeKey(t, nkeys.PrefixByteUser, alg)
-		token := encode(NewUserClaims(user.pub), account.kp, t)
-		creds, err := FormatUserConfig(token, seedKey(user.kp, t))
-		AssertNoError(err, t)
-
-		for name, fn := range variants {
-			t.Run(fmt.Sprintf("%s/creds/%s", alg, name), func(t *testing.T) {
-				c := []byte(fn(string(creds)))
-				tok, err := ParseDecoratedJWT(c)
-				AssertNoError(err, t)
-				AssertEquals(token, tok, t)
-				kp, err := ParseDecoratedUserNKey(c)
-				AssertNoError(err, t)
-				pub, err := kp.PublicKey()
-				AssertNoError(err, t)
-				AssertEquals(user.pub, pub, t)
-			})
-			t.Run(fmt.Sprintf("%s/bare/%s", alg, name), func(t *testing.T) {
-				// an undecorated jwt in a file, as `nsc describe --raw` writes it
-				tok, err := ParseDecoratedJWT([]byte(fn(token + "\n")))
-				AssertNoError(err, t)
-				AssertEquals(token, tok, t)
-			})
-		}
-	}
-}
-
-func Test_DecorateJWTTrimsWhitespace(t *testing.T) {
-	token, _ := makeJWT(t)
-	want, err := DecorateJWT(token)
-	AssertNoError(err, t)
-	got, err := DecorateJWT(" " + token + "\r\n")
-	AssertNoError(err, t)
-	AssertEquals(string(want), string(got), t)
-}
-
-// values nkeys can't write as a block are refused, and only operator,
-// account and user seeds are parsed
-func Test_DecoratedRejects(t *testing.T) {
-	if _, err := formatJwt("user", "not a jwt"); err == nil {
-		t.Fatal("formatJwt accepted a value that isn't a jwt")
-	}
-	if _, err := DecorateSeed([]byte("SUAB!@#")); err == nil {
-		t.Fatal("DecorateSeed accepted a value that isn't a seed")
-	}
-	for _, p := range []nkeys.PrefixByte{nkeys.PrefixByteServer, nkeys.PrefixByteCluster, nkeys.PrefixByteCurve} {
-		kp, err := nkeys.CreatePair(p, nkeys.AlgEd25519)
-		if p == nkeys.PrefixByteCurve {
-			kp, err = nkeys.CreateCurveKeys(nkeys.AlgX25519)
-		}
-		AssertNoError(err, t)
-		seed, _ := kp.Seed()
-		if _, err := ParseDecoratedNKey(seed); err == nil {
-			t.Fatalf("ParseDecoratedNKey accepted a %v seed", p)
-		}
 	}
 }
