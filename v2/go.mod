@@ -2,7 +2,7 @@ module github.com/nats-io/jwt/v2
 
 go 1.27.0
 
-require github.com/nats-io/nkeys v0.5.2-0.20261216203550-f9f7cb9f6875
+require github.com/nats-io/nkeys v1.0.0-0
 
 retract (
 	// Signed ML-DSA JWTs with non-standard ContextJWTV2 instead of RFC 9964 empty context; use v2.9.1 or later.
